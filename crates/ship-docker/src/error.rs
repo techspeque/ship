@@ -125,19 +125,43 @@ impl fmt::Display for DockerError {
 
 impl std::error::Error for DockerError {}
 
-/// Messages the docker CLI and Compose print when the Engine does not
-/// answer, as opposed to answering with an error.
+/// Sentences the docker CLI and Compose print when the Engine does not
+/// answer, as opposed to answering with an error. Older CLIs say "the Docker
+/// daemon", newer ones (29.x) "the docker API"; matched lower-cased.
 const UNREACHABLE_MARKERS: &[&str] = &[
     "cannot connect to the docker daemon",
+    "failed to connect to the docker api",
     "is the docker daemon running",
-    "permission denied while trying to connect to the docker daemon",
+    "while trying to connect to the docker daemon",
+    "while trying to connect to the docker api",
     "error during connect",
 ];
 
-/// Whether `stderr` says the Engine could not be reached.
+/// Why a unix-socket connect fails when the Engine is absent, stopped or
+/// not permitted, as Go prints them after `dial unix <path>: connect: `.
+const DIAL_ERRORS: &[&str] = &[
+    "no such file or directory",
+    "connection refused",
+    "permission denied",
+];
+
+/// Whether `stderr` says the Engine could not be reached: one of the known
+/// sentences, or, whatever sentence surrounds it, a failed connect to the
+/// Engine's unix socket. A bare "connection refused" (a build step's own
+/// output) is not enough.
 pub(crate) fn is_unreachable_message(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     UNREACHABLE_MARKERS.iter().any(|m| lower.contains(m))
+        || lower.lines().any(is_socket_dial_failure)
+}
+
+/// `… dial unix <path>: connect: <errno>` within one line.
+fn is_socket_dial_failure(line: &str) -> bool {
+    line.match_indices("dial unix ").any(|(at, _)| {
+        line[at..]
+            .split_once(": connect: ")
+            .is_some_and(|(_, rest)| DIAL_ERRORS.iter().any(|e| rest.starts_with(e)))
+    })
 }
 
 /// The last non-empty lines of `text`, at most [`MAX_DETAIL_LEN`]
@@ -180,6 +204,59 @@ mod tests {
                 DockerError::from_exit("ps", exit(1), msg).is_unreachable(),
                 "{msg}"
             );
+        }
+    }
+
+    /// Verbatim from the CI runner's docker CLI (fix-0009), for `ps` with
+    /// `DOCKER_HOST` at a socket that does not exist.
+    const NEWER_CLI_MISSING_SOCKET: &str = "failed to connect to the docker API at unix:///nonexistent/ship-test/docker.sock; check if the path is correct and if the daemon is running: dial unix /nonexistent/ship-test/docker.sock: connect: no such file or directory";
+
+    /// The older wording (Docker CLI up to 28.x, e.g. Docker Desktop 28.1.1).
+    const OLDER_CLI_MISSING_SOCKET: &str = "Cannot connect to the Docker daemon at unix:///nonexistent/ship-test/docker.sock. Is the docker daemon running?";
+
+    #[test]
+    fn both_cli_wordings_of_a_missing_socket_are_unreachable() {
+        for msg in [NEWER_CLI_MISSING_SOCKET, OLDER_CLI_MISSING_SOCKET] {
+            for command in ["ps", "compose ps", "compose up"] {
+                let err = DockerError::from_exit(command, exit(1), msg);
+                assert!(err.is_unreachable(), "{command}: {err:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn permission_denied_in_both_wordings_is_unreachable() {
+        for msg in [
+            "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/json\": dial unix /var/run/docker.sock: connect: permission denied",
+            "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock",
+        ] {
+            assert!(
+                DockerError::from_exit("ps", exit(1), msg).is_unreachable(),
+                "{msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_socket_dial_failure_is_unreachable_whatever_the_sentence() {
+        for errno in DIAL_ERRORS {
+            let msg = format!("new wording: dial unix /run/docker.sock: connect: {errno}");
+            assert!(is_unreachable_message(&msg), "{msg}");
+            let mixed = format!("Step 3/4\nx: Dial Unix /run/docker.sock: connect: {errno}\n");
+            assert!(is_unreachable_message(&mixed), "{mixed}");
+        }
+    }
+
+    #[test]
+    fn a_build_steps_own_connection_errors_are_failed() {
+        for msg in [
+            "#7 0.412 curl: (7) Failed to connect to localhost port 80: Connection refused",
+            "#9 go: downloading x: dial tcp 10.0.0.1:443: connect: connection refused",
+            "dial unix /tmp/app.sock: i/o timeout",
+            "connect: no such file or directory",
+        ] {
+            let err = DockerError::from_exit("compose build", exit(1), msg);
+            assert!(!err.is_unreachable(), "{msg}: {err:?}");
         }
     }
 
