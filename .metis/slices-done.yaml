@@ -491,3 +491,17 @@ slices:
       review_cycles: 0
       notes: 'CI on the release pull request (commit 264a15b), jobs ''cargo test (linux amd64 musl)'' and ''make verify (linux amd64)'', both fail the same way, every run: a_missing_socket_is_unreachable at crates/ship-docker/tests/fake_compose.rs:344 (the test fix-0007 added, which uses the real docker CLI when installed, with DOCKER_HOST pointing at a socket that does not exist). The error it gets is Failed { command: "ps", status: exit 1, detail: "failed to connect to the docker API at unix:///nonexistent/ship-test/docker.sock; check if the path is correct and if the daemon is running: dial unix /nonexistent/ship-test/docker.sock: connect: no such file or directory" } where Unreachable is required. The runner''s docker CLI words the error differently from the older ''Cannot connect to the Docker daemon at …'', and the adapter classifies by the older wording. This is a product defect, not a test defect: on a host with that CLI, a stopped or missing Engine would show as a failed command and not as unreachable/unknown, against ADR-0006 and the Phase 0 gate behaviour. It passes on the laptop (Docker Desktop CLI 28.1.1). Fix the classification so both wordings, for the docker CLI and for docker compose, read as unreachable; prefer a classification that does not hang on one exact sentence (the connection-failure shapes: ''Cannot connect to the Docker daemon'', ''failed to connect to the docker API'', ''dial unix … connect: no such file or directory / connection refused / permission denied'' as the docs and the CLI source show), and keep a permission-denied socket distinguishable if the code already distinguishes it. Add unit tests with both real message texts as fixtures (the new one is quoted above verbatim). Check the earlier flaky test failing_engine_is_unreachable (crates/ship-docker/tests/fake_docker.rs) against the same cause. Say in the report which Docker CLI versions'' wording is covered; the gate hosts run Engine 29.10.1.'
       created: "2026-11-28"
+    - id: fix-0010
+      title: 'A flaky status test: an inspect call is recorded when only listings are expected'
+      type: fix
+      priority: p1
+      risk: low
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.11: Status, deployments and logs'
+      coded: true
+      reviewed: true
+      review_cycles: 0
+      notes: 'CI on commit 91cc346 ran twice (push and pull_request). The push run passed; the pull_request run failed ''cargo test (linux amd64 musl)'' on docker_unreachable_makes_every_service_unknown_and_changes_nothing at crates/ship-daemon/tests/status.rs:548: ''only the listing ran: [container][inspect][--][aaaa…][bbbb…]''. A re-run of the same job passed, so it is a race. The test asserts that every recorded fake-docker invocation is a ps listing, but an inspect from an observation that started before the fake was switched to unreachable can still be recorded. Decide which it is and say so with evidence: a test that reads invocations from before its own window (fix the test: clear or mark the invocation log at the point the Engine is made unreachable, without weakening the claim that nothing is changed once Docker is unreachable), or a product path that inspects containers after the Engine is known unreachable (then fix the product). No retries or sleeps as the fix. Run the test at least 50 times on Linux and say how.'
+      created: "2026-11-28"
