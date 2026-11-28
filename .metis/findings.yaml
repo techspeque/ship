@@ -682,6 +682,9 @@ findings:
       severity: P2
       category: testing
       finding: .metis/briefs/fix-0011.md:59 — Independent metis verify --post --slice fix-0011 --force exited 1 after the configured 10-minute timeout, last reporting Doc-tests ship_net; verification is not green — diagnose the timeout and obtain a successful post-verification run before review sign-off.
-      status: open
+      status: resolved
+      resolved_by: 'commit 46e375da523f; .metis/project.yaml:33; Not a hang: a full make verify takes 7.5 to 8.7 minutes on the laptop and ran out at the 10-minute limit with two loops running; no stuck test binary was found when sampled. commands.timeout_seconds raised to 1800. Forced post-verify on this tree then ALL GREEN in 10m27s (.metis/runs/fix-0011/verify-post.log).'
       cycle: 1
       file: metis/briefs/fix-0011.md
+      commit: 46e375da523f9e20cc3711aaf25677be96105a58
+      evidence: .metis/project.yaml:33
