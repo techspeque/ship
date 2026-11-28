@@ -62,6 +62,11 @@ pub struct PushArgs {
     /// to N with none) or HOST:CONTAINER.
     #[arg(long, value_name = "N|HOST:CONTAINER")]
     port: Option<PortSpec>,
+    /// Send PATH, relative to the pushed directory, even though it is
+    /// excluded by default or ignored (ADR-0005 rule 2). Repeat for more
+    /// paths; a directory sends everything under it. For this push only.
+    #[arg(long, value_name = "PATH")]
+    include: Vec<PathBuf>,
     /// Follow the deployment to its end (the default).
     #[arg(long, conflicts_with = "detach")]
     wait: bool,
@@ -135,7 +140,11 @@ pub fn push(args: PushArgs) -> ExitCode {
     {
         return usage(format!("--file: {e}"));
     }
-    let selection = match scan(&root, &Options::default()) {
+    let options = Options {
+        include: args.include.clone(),
+        ..Options::default()
+    };
+    let selection = match scan(&root, &options) {
         Ok(s) => s,
         Err(e) if args.dry_run => return failed(e, exit::FAILED),
         Err(e) => return local_failure(args.output, &slug, e),
@@ -166,6 +175,13 @@ pub fn push(args: PushArgs) -> ExitCode {
             selection.total_bytes(),
             packed.compressed_bytes
         );
+    }
+    if let Some(line) = included_line(&selection) {
+        // Under `-o json` stdout holds only the contract's lines.
+        match args.output {
+            Output::Text => println!("{line}"),
+            Output::Json => eprintln!("ship push: {line}"),
+        }
     }
     let rt = match runtime() {
         Ok(rt) => rt,
@@ -203,6 +219,12 @@ fn local_failure(output: Output, slug: &Slug, message: impl std::fmt::Display) -
             ExitCode::from(exit::FAILED)
         }
     }
+}
+
+/// The line naming the paths sent because of `--include`, if any.
+fn included_line(selection: &Selection) -> Option<String> {
+    let named = selection.included();
+    (!named.is_empty()).then(|| format!("Included by name: {}", named.join(", ")))
 }
 
 /// `--dry-run`: the report as text, or as one JSON object.

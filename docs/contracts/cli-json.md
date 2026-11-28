@@ -94,6 +94,12 @@ one `"type": "result"` line follows, and it is the last line on stdout. With
 `-o text` the same information is printed for people and the exit codes are
 the same.
 
+`--include PATH`, repeatable, sends a path that is excluded by default or
+ignored (ADR-0005 rule 2), for that push only. The names are printed to
+stderr as `ship push: Included by name: …` under `-o json`, and stdout keeps
+the shape above. A name that is outside the tree or not in it fails with
+exit 1 before anything is sent.
+
 ### Exit codes
 
 | Code | Name | Meaning | Previous release |
