@@ -436,6 +436,16 @@ laptop. Each command that needs root is marked `[host, root]`.
 Not flipped coded. The gate verdict is the Human's; the reboots, the
 soak and scenario 9 are outstanding, and G-1 and G-2 need a decision.
 
+### Decisions after run 1 (the Human, 2026-11-28)
+
+- G-1 and G-2 are fixed now, before the gate is run again, each as a fix
+  slice ahead of this gate. Run 2 deploys the decided `tradeoff-studio`
+  unedited, and its soak starts then.
+- A-1 to A-4 are taken into Phase 1 as slices ahead of this gate too.
+- P3: no memory bound is set yet. The measured figures stand as a record.
+- Scenario 9 is to be scripted: the Human starts a root watcher on each
+  host once, and the run drives the timing from the laptop.
+
 Left on the hosts: on A, projects `noted`, `gate-postgres`, `ts-standin`
 running; `tradeoff-studio` (never deployed, two secrets set);
 `gate-neg`, `gate-big`, `gate-p1`..`gate-p6` removed (records, release
