@@ -51,15 +51,23 @@ added here when CI covers them.
 
 ## Footprint
 
-One measurement, taken at the Phase 0 gate (run 2, 2026-11-27), not a
-guarantee: the v0.0.2 release build under systemd on Ubuntu 26.04, x86_64,
-16 cores, 16 minutes after start with no projects. The idle daemon held
-6.3 MB resident memory (VmRSS 6448 kB, peak 6508 kB), ran 18 threads, used
-no measurable CPU over 60 idle seconds (0 ticks at 100 Hz) and 0.02 s of
-CPU in total since start. `ship projects` over ssh on a LAN took
-0.11–0.14 s per run, each run opening a new ssh connection; a bare
-`ssh HOST true` took 0.12 s on the same link, so almost all of it is the
-ssh handshake.
+Measurements from the gates, not guarantees, on Ubuntu 26.04 x86_64 under
+systemd.
+
+Phase 1 gate (2026-11-28, v0.0.3, 8 cores): with ten projects running
+(eleven containers), ten minutes after the last request, the idle daemon
+held 14.0 MB resident memory (VmRSS 14312 kB; peak 17548 kB, reached
+while receiving a 500 MB upload), ran 12 threads and used 0.02 s of CPU
+over 60 idle seconds. Uploading a 500 MB incompressible tree took the
+client to 18.6 MiB and the daemon to 17.2 MB resident. A push with no
+source change and a warm build cache reached `succeeded` in about 7 s
+over a LAN.
+
+Phase 0 gate (2026-11-27, v0.0.2, 16 cores, no projects): 6.3 MB resident
+(VmRSS 6448 kB, peak 6508 kB), 18 threads, no measurable CPU over 60 idle
+seconds. `ship projects` over ssh on a LAN took 0.11–0.14 s per run, each
+run opening a new ssh connection; a bare `ssh HOST true` took 0.12 s on
+the same link, so almost all of it is the ssh handshake.
 
 ## Install
 
