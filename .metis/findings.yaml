@@ -664,3 +664,12 @@ findings:
       status: advisory
       cycle: 3
       file: crates/ship-daemon/tests/kill.rs
+    - id: f-057
+      date: "2026-11-28"
+      slice: fix-0008
+      severity: P2
+      category: testing
+      finding: .metis/briefs/fix-0008.md:104-108 — The four real_killed_while_* tests have not been run against a real Linux Docker Engine, while the committed test plan at lines 58-59 requires at least 20 runs of each; the reported fake-Docker runs do not satisfy that requirement — Run each real-Engine kill test 20 consecutive times on this slice's code and record the commands and results in the brief.
+      status: open
+      cycle: 1
+      file: metis/briefs/fix-0008.md
