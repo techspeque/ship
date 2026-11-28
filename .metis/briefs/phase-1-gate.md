@@ -446,6 +446,40 @@ soak and scenario 9 are outstanding, and G-1 and G-2 need a decision.
 - Scenario 9 is to be scripted: the Human starts a root watcher on each
   host once, and the run drives the timing from the laptop.
 
+### Run 1, continued — 2026-11-28, v0.0.3: scenario 9 and the reboots
+
+Run from the laptop after the Human started a root watcher on each host
+(a script that waits for a trigger file, then kills the daemon or stops
+Docker for 60 s; it does nothing else) and, later, rebooted both hosts.
+Evidence is kept outside the repository.
+
+#### Scenario 9a: Docker stopped (host B) — PASS
+
+- **Action:** `systemctl stop docker.socket docker.service`, 60 s, `systemctl start docker`, with `ship host`, `ship status ollama` and `ship projects` read every 4 to 5 s.
+- **Actual:** 22:17:00Z to 22:18:04Z every reading was `host=unreachable`, service `unknown`, environment `unknown`; `ready` and `running_unverified` before and after. Ship daemon `MainPID=8971 NRestarts=0` before and after. `ship deployments ollama -o json` byte-identical before and after. Ollama answered again, GPU visible in the container (Docker's restart policy).
+
+#### Scenario 9b: daemon killed mid-deploy (host A, throwaway project) — PASS
+
+- **Killed in `verifying`** (`systemctl kill -s KILL ship`, 0.9 s after the phase started): `ship push --wait -o json` exit 93, result `status: interrupted`, `failure.phase: verifying`; systemd restarted the daemon (`NRestarts` 0 to 1); `ship status -o json` has `interruption` naming the deployment, its operation and release, `phase: verifying`, `command: ship push --project gate-kill`; its keys match `status-interrupted.json`.
+- **Killed in `building`** (second push of the same project, during `RUN sleep 60`): exit 93, `failure.phase: building`; `NRestarts` 1 to 2; `ship deployments` lists both as `interrupted`; `interruption` unchanged (still the first, nothing having succeeded since). A build kill on a project with no earlier interruption was not run.
+- The other projects on host A were not restarted by either kill; the database check query returned the same 1000 rows and checksum. The throwaway project was removed.
+
+#### Reboots (scenarios 3, 4 and 10) — PASS except the Compose stand-in (G-3)
+
+Both hosts rebooted by the Human at about 22:29Z.
+
+- Host A: `ship`, `docker` and `tailscaled` active; every Ship container `running`, `State.Error` empty. The Dockerfile project answers its health URL on the tailnet address (port bound to the tailnet address, no bind error). The database on the host path: `1000|be085558892206685ba98ee641233a55`, as before. `interruption` null on all three projects.
+- Unit ordering (scenario 4): on this boot `docker.service` started after the tailnet was up on host A, with no ordering between the units on either host, so the bind failure was not seen and nothing was learned for `docs/service.md`. One boot does not rule the case out.
+- Host B: Ollama `running_unverified`, answers on its port, GPU visible in the container. The sentinel volume's `/data/seed` sha256 and `docker volume inspect` are identical to the inventory; the sentinel container differs only in `HostConfig.Dns` (`null` in the 2026-11-27 inventory, `[]` now), which is Docker's own rendering.
+- **G-3 (FAIL): the Compose stand-in did not come back serving.** Docker started both containers at the same instant after the boot, the Compose file's `depends_on: condition: service_healthy` notwithstanding. The app's start-up hook got `ECONNREFUSED` from the database, the process stayed up and answered 500; `ship status` showed `db healthy`, `studio unhealthy`, correctly. `ship restart PROJECT` restarted both services together and reproduced it. `ship restart PROJECT/studio` put it right (healthy, 200).
+
+### Decisions after the reboots (the Human, 2026-11-28)
+
+- **No soak.** Scenario 6 ("for at least two days") is dropped for this gate.
+- G-3 is fixed in Phase 1 by two slices ahead of this gate: `ship restart PROJECT` in dependency order, and recovery after a reboot.
+
+Still open for this gate: the fix slices, then run 2 with the decided `tradeoff-studio` unedited, including a reboot of host A.
+
 Left on the hosts: on A, projects `noted`, `gate-postgres`, `ts-standin`
 running; `tradeoff-studio` (never deployed, two secrets set);
 `gate-neg`, `gate-big`, `gate-p1`..`gate-p6` removed (records, release
