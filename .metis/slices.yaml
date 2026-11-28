@@ -14,6 +14,10 @@ slices:
       review_cycles: 0
       notes: 'CI on commit 91cc346 ran twice (push and pull_request). The push run passed; the pull_request run failed ''cargo test (linux amd64 musl)'' on docker_unreachable_makes_every_service_unknown_and_changes_nothing at crates/ship-daemon/tests/status.rs:548: ''only the listing ran: [container][inspect][--][aaaa…][bbbb…]''. A re-run of the same job passed, so it is a race. The test asserts that every recorded fake-docker invocation is a ps listing, but an inspect from an observation that started before the fake was switched to unreachable can still be recorded. Decide which it is and say so with evidence: a test that reads invocations from before its own window (fix the test: clear or mark the invocation log at the point the Engine is made unreachable, without weakening the claim that nothing is changed once Docker is unreachable), or a product path that inspects containers after the Engine is known unreachable (then fix the product). No retries or sleeps as the fix. Run the test at least 50 times on Linux and say how.'
       created: "2026-11-28"
+      waiting:
+        reason: 'Fix committed, verify --post green, but the required 50-run Linux loop was not run: cargo/docker are denied in this session. Run the command in the brief''s Report (or allow cargo/docker) before flipping coded.'
+        since: "2026-11-28T20:05:45Z"
+        human: true
     - id: phase-1-gate
       title: 'Phase 1 gate: composed-system validation'
       type: gate
