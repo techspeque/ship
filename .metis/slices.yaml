@@ -84,6 +84,20 @@ slices:
       review_cycles: 0
       notes: 'Gate advisory A-4 (.metis/briefs/phase-1-gate.md, run 1): only ship push takes --to; reading another target needs ship target use or a second config. The Human asked on 2026-11-28 for this to be taken into Phase 1. Give --to TARGET to every client command that talks to a daemon (projects, status, deployments, logs, host, the lifecycle and config/secrets commands, open), with the same meaning and errors as on push; the current target is unchanged by it. Tests per command family.'
       created: "2026-11-28"
+    - id: fix-0015
+      title: ship restart PROJECT ignores the dependency order of its services
+      type: fix
+      priority: p1
+      risk: medium
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.12: Lifecycle commands'
+      coded: false
+      reviewed: false
+      review_cycles: 0
+      notes: 'Gate finding G-3, first half (.metis/briefs/phase-1-gate.md, run 1 continued). A Compose project of an app and a database, the app with depends_on: condition: service_healthy on the database: ship restart PROJECT restarts both services at the same moment, the app start-up hook is refused by the database, the app stays up and unhealthy. ship restart PROJECT/SERVICE on the app alone puts it right. The Human asked on 2026-11-28 for this to be fixed in Phase 1. Wanted: ship restart PROJECT (and start, where the same applies) brings services up in the dependency order of the Compose file and honours its health conditions, as compose up does; a single-service restart is unchanged; a project with no dependencies behaves as now. Say in the brief how the order is obtained (Compose itself, or the parsed file) and what happens when a dependency never becomes healthy (the operation fails with a stable code naming the service; nothing is left half-restarted without saying so). Tests against a real Docker Engine with a dependent that fails if started before its dependency is healthy.'
+      created: "2026-11-28"
     - id: phase-1-gate
       title: 'Phase 1 gate: composed-system validation'
       type: gate
