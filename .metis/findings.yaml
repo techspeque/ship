@@ -670,6 +670,9 @@ findings:
       severity: P2
       category: testing
       finding: .metis/briefs/fix-0008.md:104-108 — The four real_killed_while_* tests have not been run against a real Linux Docker Engine, while the committed test plan at lines 58-59 requires at least 20 runs of each; the reported fake-Docker runs do not satisfy that requirement — Run each real-Engine kill test 20 consecutive times on this slice's code and record the commands and results in the brief.
-      status: open
+      status: resolved
+      resolved_by: commit 5b5b09cb4624; .metis/briefs/fix-0008.md:107
       cycle: 1
       file: metis/briefs/fix-0008.md
+      commit: 5b5b09cb4624d52fec688cdd85e61e1a2cf31c2e
+      evidence: .metis/briefs/fix-0008.md:107
