@@ -135,6 +135,46 @@ impl Fixture {
 }
 
 async fn fixture(observe_interval: Duration) -> Fixture {
+    unstarted(observe_interval).start().await
+}
+
+/// A daemon's state directory and fake Engine before the daemon starts, so
+/// a test can seed the store first and know what the daemon's first
+/// observation round (run at once on start) will find.
+struct Unstarted {
+    dir: tempfile::TempDir,
+    fake: PathBuf,
+    config: ship_daemon::Config,
+}
+
+impl Unstarted {
+    /// The store the daemon will open, for seeding; close it before
+    /// [`Unstarted::start`].
+    async fn store(&self) -> Store {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.config.state_dir)
+            .unwrap();
+        Store::open(&self.config.state_dir).await.unwrap()
+    }
+
+    async fn start(self) -> Fixture {
+        let running = ship_daemon::start(&self.config).await.unwrap();
+        let target = Target::Local {
+            socket: running.socket_path().to_path_buf(),
+        };
+        Fixture {
+            _dir: self.dir,
+            fake: self.fake,
+            target,
+            running,
+        }
+    }
+}
+
+fn unstarted(observe_interval: Duration) -> Unstarted {
     let dir = tempfile::tempdir().unwrap();
     let fake = dir.path().join("fake");
     fs::create_dir(&fake).unwrap();
@@ -144,16 +184,7 @@ async fn fixture(observe_interval: Duration) -> Fixture {
     let redactor = Redactor::new();
     redactor.register(&SecretValue::new(SECRET));
     config.redactor = redactor;
-    let running = ship_daemon::start(&config).await.unwrap();
-    let target = Target::Local {
-        socket: running.socket_path().to_path_buf(),
-    };
-    Fixture {
-        _dir: dir,
-        fake,
-        target,
-        running,
-    }
+    Unstarted { dir, fake, config }
 }
 
 /// A project `my-app` with `web` and `worker` services and one succeeded
@@ -309,7 +340,13 @@ fn container(id: &str, s: &Seeded, service: &Service, state: Value, restarts: u6
 /// `web` running with a passing health check, `worker` running with none
 /// and restarted twice.
 fn run_both(f: &Fixture, s: &Seeded) {
-    f.control("ids", &format!("{WEB_ID}\n{WORKER_ID}\n"));
+    run_both_in(&f.fake, s);
+}
+
+/// [`run_both`] in the fake Engine at `fake`.
+fn run_both_in(fake: &Path, s: &Seeded) {
+    let control = |name: &str, content: &str| fs::write(fake.join(name), content).unwrap();
+    control("ids", &format!("{WEB_ID}\n{WORKER_ID}\n"));
     let inspect = json!([
         container(
             WEB_ID,
@@ -327,7 +364,7 @@ fn run_both(f: &Fixture, s: &Seeded) {
             2,
         ),
     ]);
-    f.control("inspect.json", &inspect.to_string());
+    control("inspect.json", &inspect.to_string());
 }
 
 /// Ids, timestamps and endpoint addresses replaced by placeholders, so
@@ -505,14 +542,42 @@ async fn a_failed_deployment_is_listed_and_the_running_release_stays_visible() {
 
 #[tokio::test]
 async fn docker_unreachable_makes_every_service_unknown_and_changes_nothing() {
-    let f = fixture(Duration::from_secs(3600)).await;
-    let s = seed(f.store()).await;
+    // Seeded before the daemon starts, so its first observation round (run
+    // at once on start) sees both services running. Seeded after, that
+    // round could still be listing and inspecting when the Engine goes away
+    // below, and its calls and observations would land in this window.
+    let u = unstarted(Duration::from_secs(3600));
+    let store = u.store().await;
+    let s = seed(&store).await;
     let (_listener, address) = answering_route();
-    route(f.store(), &s, &s.web, &address, RouteStatus::Confirmed).await;
-    run_both(&f, &s);
+    route(&store, &s, &s.web, &address, RouteStatus::Confirmed).await;
+    store.close().await;
+    run_both_in(&u.fake, &s);
+    let f = u.start().await;
+    // Recording is the round's last step, and no other round runs for an
+    // hour: from here every Docker call is one this test caused.
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let stored = f.store().list_observations(s.env.id).await.unwrap();
+        if stored.len() == 2
+            && stored
+                .iter()
+                .all(|o| matches!(o.observation, ship_core::Observation::Reachable { .. }))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the start-up observation round recorded nothing: {stored:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let deployments_before = f.store().list_deployments(s.env.id).await.unwrap();
     let routes_before = f.store().list_routes(s.env.id).await.unwrap();
+    // The Engine goes away and the log starts again, so it holds exactly
+    // what ran while Docker was unreachable.
     f.control("unreachable", "");
+    f.control("log", "");
 
     let (status, got) = f.get("/api/v1/projects/my-app/status").await;
     assert_eq!(status, 200, "{got}");
@@ -544,8 +609,10 @@ async fn docker_unreachable_makes_every_service_unknown_and_changes_nothing() {
         f.store().list_routes(s.env.id).await.unwrap(),
         routes_before
     );
-    for call in f.invocations() {
-        assert!(call.starts_with("[ps]"), "only the listing ran: {call}");
+    let calls = f.invocations();
+    assert!(!calls.is_empty(), "the status request asked Docker nothing");
+    for call in &calls {
+        assert!(call.starts_with("[ps]"), "only the listing ran: {calls:?}");
     }
 
     // Logs: refused before anything streams.
