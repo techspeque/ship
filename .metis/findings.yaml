@@ -676,3 +676,12 @@ findings:
       file: metis/briefs/fix-0008.md
       commit: 5b5b09cb4624d52fec688cdd85e61e1a2cf31c2e
       evidence: .metis/briefs/fix-0008.md:107
+    - id: f-058
+      date: "2026-11-28"
+      slice: fix-0011
+      severity: P2
+      category: testing
+      finding: .metis/briefs/fix-0011.md:59 — Independent metis verify --post --slice fix-0011 --force exited 1 after the configured 10-minute timeout, last reporting Doc-tests ship_net; verification is not green — diagnose the timeout and obtain a successful post-verification run before review sign-off.
+      status: open
+      cycle: 1
+      file: metis/briefs/fix-0011.md

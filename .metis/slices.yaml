@@ -9,9 +9,9 @@ slices:
       reviewer: codex/gpt-6-astra
       plan: .metis/plans/phase-1-plan.md
       plan_section: 'Workstream 1.9: `ship push`'
-      coded: true
+      coded: false
       reviewed: false
-      review_cycles: 0
+      review_cycles: 1
       notes: 'Gate finding G-1 (.metis/briefs/phase-1-gate.md, run 1). ADR-0005 rule 2 and ws-1.4 say a default-excluded path is included only when the operator names it, but crates/ship/src/push.rs:138 calls scan(&root, &Options::default()), Options.include (crates/ship-source/src/scan.rs:54) is never set, and ship push has no flag for it. Effect at the gate: the real Compose project needs its .npmrc (no credential in it) and its .git build context, neither can be sent, so it does not build. Give ship push a way for the operator to name excluded paths to send, per ADR-0005; the paths named are shown in the push output; nothing excluded is sent unless named. Decide in the brief whether the naming is per push only or also remembered per project, and say why. Tests: a named excluded file and a named excluded directory arrive on the daemon; an unnamed one does not; -o json output keeps matching its fixtures or the fixture change is deliberate and recorded in docs/contracts/cli-json.md.'
       created: "2026-11-28"
     - id: fix-0012
