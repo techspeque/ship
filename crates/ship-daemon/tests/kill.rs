@@ -1,8 +1,9 @@
 //! The daemon killed at each phase of a deployment (phase-1-ws-1.14),
 //! against a fake `docker` that can hold a command open so the kill lands
-//! in the phase wanted. The closest an in-process test gets to `kill -9`:
-//! the runtime is dropped under the running deployment, with no shutdown
-//! and no cleanup, and a new daemon starts on the same state directory.
+//! in the phase wanted. The daemon killed runs in a child process
+//! ([`common::child`]) and gets SIGKILL under the running deployment, with
+//! no shutdown and no cleanup; once it is reaped, a new daemon starts, in
+//! process, on the same state directory.
 //!
 //! In `building` and `preparing` nothing in Docker changed: the previous
 //! release still serves and `ship status` reports nothing to put right. In
@@ -20,6 +21,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use ship_core::api::OperationView;
 use ship_core::{DeploymentResult, OperationId, OperationPhase, OperationStatus, ReleaseId, Slug};
 use ship_daemon::config::ENV_DIR;
 use ship_daemon::deploy::{OPERATION_FILE, RELEASES_DIR, release_dir};
@@ -126,9 +128,34 @@ fn fake_docker() -> &'static Path {
 /// A state directory, the fake's control directory and the daemon config
 /// over them, which every daemon of a test shares.
 struct Host {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     fake: PathBuf,
     config: Config,
+}
+
+/// The config of every daemon of a test over `dir`, in this process or
+/// in a child, running `docker`.
+fn config_in(dir: &Path, docker: &Path) -> Config {
+    let mut config = common::config(dir);
+    config.docker = Runner::new(docker).env("FAKE_DIR", dir.join("fake"));
+    config.deploy = DeploySettings {
+        settle: Duration::from_millis(200),
+        verify_timeout: Duration::from_secs(5),
+        step_timeout: Duration::from_secs(30),
+        poll: Duration::from_millis(50),
+    };
+    config.tailnet = Arc::new(StaticTailnet(None));
+    config
+}
+
+/// The name of [`daemon_child`], which [`Host::spawn`] runs.
+const ENTRY: &str = "daemon_child";
+
+/// The daemon process of [`Host::spawn`]; nothing outside one.
+#[test]
+#[ignore = "the child daemon of the kill tests, run by them"]
+fn daemon_child() {
+    common::child::serve(config_in);
 }
 
 impl Host {
@@ -136,19 +163,19 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("fake");
         fs::create_dir(&fake).unwrap();
-        let mut config = common::config(dir.path());
-        config.docker = Runner::new(fake_docker()).env("FAKE_DIR", &fake);
-        config.deploy = DeploySettings {
-            settle: Duration::from_millis(200),
-            verify_timeout: Duration::from_secs(5),
-            step_timeout: Duration::from_secs(30),
-            poll: Duration::from_millis(50),
-        };
-        config.tailnet = Arc::new(StaticTailnet(None));
-        Host {
-            _dir: dir,
-            fake,
-            config,
+        let config = config_in(dir.path(), fake_docker());
+        Host { dir, fake, config }
+    }
+
+    /// A daemon on this host in a child process, to be killed.
+    fn spawn(&self) -> common::child::Child {
+        common::child::spawn(ENTRY, self.dir.path(), fake_docker())
+    }
+
+    /// The unix socket of every daemon on this host.
+    fn target(&self) -> Target {
+        Target::Local {
+            socket: self.config.socket_path.clone(),
         }
     }
 
@@ -237,6 +264,32 @@ async fn finished(store: &Store, id: OperationId) -> Operation {
     }
 }
 
+/// An operation as the daemon at `t` shows it, for a daemon whose store
+/// is in another process.
+async fn operation(t: &Target, id: OperationId) -> OperationView {
+    serde_json::from_value(get(t, &format!("/api/v1/operations/{id}")).await).unwrap()
+}
+
+/// [`finished`] through the API.
+async fn finished_at(t: &Target, id: OperationId) -> OperationView {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let op = operation(t, id).await;
+        if op.phase.is_terminal() {
+            return op;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{op:?}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The release of the `n`th deployment, newest first, through the API.
+async fn release_of(t: &Target, n: usize) -> ReleaseId {
+    let list = get(t, "/api/v1/projects/app/deployments").await;
+    let release = &list["deployments"][n]["release_id"];
+    release.as_str().unwrap().parse().unwrap()
+}
+
 fn op_id(accepted: &Value) -> OperationId {
     accepted["id"].as_str().unwrap().parse().unwrap()
 }
@@ -309,15 +362,12 @@ struct Killed {
 /// `phase` with the command held, kills the daemon, and starts a new one.
 fn kill_in(phase: OperationPhase, hang: &str) -> Killed {
     let host = Host::new();
-    let rt = runtime();
-    let (running, good, good_revision, killed) = rt.block_on(async {
-        let running = ship_daemon::start(&host.config).await.unwrap();
-        let t = target(&running);
-        let store = running.store();
-        store
-            .get_or_create_project(&Slug::parse("app").unwrap())
-            .await
-            .unwrap();
+    let child = host.spawn();
+    let runtime = runtime();
+    let (good, good_revision, killed) = runtime.block_on(async {
+        let t = host.target();
+        // The upload creates the project the secret is set on.
+        let v1 = upload(&t, "v1").await;
         let a = post(
             &t,
             "/api/v1/projects/app/secrets",
@@ -326,16 +376,15 @@ fn kill_in(phase: OperationPhase, hang: &str) -> Killed {
         )
         .await;
         assert_eq!(
-            finished(store, op_id(&a)).await.phase,
+            finished_at(&t, op_id(&a)).await.phase,
             OperationPhase::Succeeded
         );
-        let v1 = upload(&t, "v1").await;
         let port = free_port();
         let body = json!({ "revision_id": v1, "port": port.to_string() });
         let a = post(&t, "/api/v1/projects/app/deployments", "d1", body).await;
-        let op = finished(store, op_id(&a)).await;
+        let op = finished_at(&t, op_id(&a)).await;
         assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
-        let good = deployments(store).await[0].release_id.unwrap();
+        let good = release_of(&t, 0).await;
         assert!(
             release_dir(&host.config.state_dir, good)
                 .join(ENV_DIR)
@@ -349,7 +398,7 @@ fn kill_in(phase: OperationPhase, hang: &str) -> Killed {
         let killed = op_id(&a);
         let deadline = tokio::time::Instant::now() + TIMEOUT;
         loop {
-            let op = store.get_operation(killed).await.unwrap();
+            let op = operation(&t, killed).await;
             if op.phase == phase && host.exists(&format!("at_{hang}")) {
                 break;
             }
@@ -357,15 +406,13 @@ fn kill_in(phase: OperationPhase, hang: &str) -> Killed {
             assert!(tokio::time::Instant::now() < deadline, "{op:?}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        (running, good, v1, killed)
+        (good, v1, killed)
     });
-    // Killed: nothing shuts down, nothing is cleaned up.
-    rt.shutdown_background();
-    std::mem::forget(running);
+    // Killed: SIGKILL, nothing shuts down, nothing is cleaned up.
+    child.kill();
     let before_restart = host.invocations().len();
     host.clear(&format!("hang_{hang}"));
 
-    let runtime = runtime();
     let running = runtime.block_on(ship_daemon::start(&host.config)).unwrap();
     Killed {
         daemon: Some(running),
@@ -562,11 +609,10 @@ fn killed_while_verifying_status_names_redeploy() {
 #[test]
 fn only_the_interrupted_operations_staging_is_removed() {
     let host = Host::new();
+    let child = host.spawn();
     let rt = runtime();
-    let (running, keep, killed) = rt.block_on(async {
-        let running = ship_daemon::start(&host.config).await.unwrap();
-        let t = target(&running);
-        let store = running.store();
+    let (keep, killed) = rt.block_on(async {
+        let t = host.target();
         let v1 = upload(&t, "v1").await;
         let a = post(
             &t,
@@ -576,7 +622,7 @@ fn only_the_interrupted_operations_staging_is_removed() {
         )
         .await;
         assert_eq!(
-            finished(store, op_id(&a)).await.phase,
+            finished_at(&t, op_id(&a)).await.phase,
             OperationPhase::Succeeded
         );
         // The unrecorded directory a failed (not interrupted) attempt of
@@ -609,11 +655,10 @@ fn only_the_interrupted_operations_staging_is_removed() {
             assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let good = deployments(store).await[1].release_id.unwrap();
-        (running, vec![good, failed, unmarked], killed)
+        let good = release_of(&t, 1).await;
+        (vec![good, failed, unmarked], killed)
     });
-    rt.shutdown_background();
-    std::mem::forget(running);
+    child.kill();
     host.clear("hang_build");
     let staged: Vec<ReleaseId> = release_dirs(host.state())
         .into_iter()
@@ -621,7 +666,6 @@ fn only_the_interrupted_operations_staging_is_removed() {
         .collect();
     assert_eq!(staged.len(), 1, "the killed attempt's own directory");
 
-    let rt = runtime();
     rt.block_on(async {
         let running = ship_daemon::start(&host.config).await.unwrap();
         let mut want = keep.clone();
@@ -643,42 +687,7 @@ fn staging_a_start_could_not_remove_is_removed_by_the_next() {
     use std::os::unix::fs::PermissionsExt;
 
     let host = Host::new();
-    let rt = runtime();
-    let (running, good) = rt.block_on(async {
-        let running = ship_daemon::start(&host.config).await.unwrap();
-        let t = target(&running);
-        let store = running.store();
-        let v1 = upload(&t, "v1").await;
-        let a = post(
-            &t,
-            "/api/v1/projects/app/deployments",
-            "d1",
-            json!({ "revision_id": v1 }),
-        )
-        .await;
-        assert_eq!(
-            finished(store, op_id(&a)).await.phase,
-            OperationPhase::Succeeded
-        );
-        host.control("hang_build");
-        post(
-            &t,
-            "/api/v1/projects/app/deployments",
-            "d2",
-            json!({ "revision_id": v1 }),
-        )
-        .await;
-        let deadline = tokio::time::Instant::now() + TIMEOUT;
-        while !host.exists("at_build") {
-            assert!(tokio::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let good = deployments(store).await[1].release_id.unwrap();
-        (running, good)
-    });
-    rt.shutdown_background();
-    std::mem::forget(running);
-    host.clear("hang_build");
+    let (good, _) = kill_while_building(&host);
     let mut left: Vec<ReleaseId> = release_dirs(host.state());
     assert_eq!(left.len(), 2, "the good release and the killed attempt's");
     left.sort();
@@ -722,11 +731,10 @@ fn staging_a_start_could_not_remove_is_removed_by_the_next() {
 /// unrecorded, marked release directory on disk; the good release and
 /// that directory.
 fn kill_while_building(host: &Host) -> (ReleaseId, PathBuf) {
+    let child = host.spawn();
     let rt = runtime();
-    let (running, good) = rt.block_on(async {
-        let running = ship_daemon::start(&host.config).await.unwrap();
-        let t = target(&running);
-        let store = running.store();
+    let good = rt.block_on(async {
+        let t = host.target();
         let v1 = upload(&t, "v1").await;
         let a = post(
             &t,
@@ -736,7 +744,7 @@ fn kill_while_building(host: &Host) -> (ReleaseId, PathBuf) {
         )
         .await;
         assert_eq!(
-            finished(store, op_id(&a)).await.phase,
+            finished_at(&t, op_id(&a)).await.phase,
             OperationPhase::Succeeded
         );
         host.control("hang_build");
@@ -752,11 +760,9 @@ fn kill_while_building(host: &Host) -> (ReleaseId, PathBuf) {
             assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let good = deployments(store).await[1].release_id.unwrap();
-        (running, good)
+        release_of(&t, 1).await
     });
-    rt.shutdown_background();
-    std::mem::forget(running);
+    child.kill();
     host.clear("hang_build");
     let staged: Vec<ReleaseId> = release_dirs(host.state())
         .into_iter()

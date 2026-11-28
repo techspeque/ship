@@ -2,8 +2,8 @@
 //! (phase-1-ws-1.14). Ignored by `make verify`; CI's `docker` job runs them
 //! with `--ignored`.
 //!
-//! - The daemon killed in each phase of a deployment (in-process: the
-//!   runtime dropped under it), with a `docker` wrapper that holds a
+//! - The daemon killed in each phase of a deployment (a child process
+//!   given SIGKILL, [`common::child`]), with a `docker` wrapper that holds a
 //!   command open so the kill lands in the phase wanted: in `building` and
 //!   `preparing` the previous release still answers; in `deploying` and
 //!   `verifying` the new one does, the new daemon runs no Docker command
@@ -24,6 +24,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use ship_core::api::OperationView;
 use ship_core::{DeploymentResult, OperationId, OperationPhase, OperationStatus, Slug};
 use ship_daemon::{Config, DeploySettings};
 use ship_docker::{ComposeProject, Runner, compose};
@@ -82,9 +83,34 @@ fn wrapper() -> &'static Path {
 }
 
 struct Host {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     fake: PathBuf,
     config: Config,
+}
+
+/// The config of every daemon of a test over `dir`, in this process or
+/// in a child, running `docker`.
+fn config_in(dir: &Path, docker: &Path) -> Config {
+    let mut config = common::config(dir);
+    config.docker = Runner::new(docker).env("FAKE_DIR", dir.join("fake"));
+    config.deploy = DeploySettings {
+        settle: Duration::from_secs(2),
+        verify_timeout: Duration::from_secs(90),
+        step_timeout: Duration::from_secs(300),
+        poll: Duration::from_millis(500),
+    };
+    config.tailnet = Arc::new(StaticTailnet(None));
+    config
+}
+
+/// The name of [`daemon_child`], which [`Host::spawn`] runs.
+const ENTRY: &str = "daemon_child";
+
+/// The daemon process of [`Host::spawn`]; nothing outside one.
+#[test]
+#[ignore = "the child daemon of the kill tests, run by them"]
+fn daemon_child() {
+    common::child::serve(config_in);
 }
 
 impl Host {
@@ -92,19 +118,19 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("fake");
         fs::create_dir(&fake).unwrap();
-        let mut config = common::config(dir.path());
-        config.docker = Runner::new(wrapper()).env("FAKE_DIR", &fake);
-        config.deploy = DeploySettings {
-            settle: Duration::from_secs(2),
-            verify_timeout: Duration::from_secs(90),
-            step_timeout: Duration::from_secs(300),
-            poll: Duration::from_millis(500),
-        };
-        config.tailnet = Arc::new(StaticTailnet(None));
-        Host {
-            _dir: dir,
-            fake,
-            config,
+        let config = config_in(dir.path(), wrapper());
+        Host { dir, fake, config }
+    }
+
+    /// A daemon on this host in a child process, to be killed.
+    fn spawn(&self) -> common::child::Child {
+        common::child::spawn(ENTRY, self.dir.path(), wrapper())
+    }
+
+    /// The unix socket of every daemon on this host.
+    fn target(&self) -> Target {
+        Target::Local {
+            socket: self.config.socket_path.clone(),
         }
     }
 
@@ -160,6 +186,27 @@ async fn finished(store: &Store, id: OperationId) -> Operation {
         assert!(tokio::time::Instant::now() < deadline, "{op:?}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// An operation as the daemon at `t` shows it, for a daemon whose store
+/// is in another process.
+async fn operation(t: &Target, id: OperationId) -> OperationView {
+    serde_json::from_value(get(t, &format!("/api/v1/operations/{id}")).await).unwrap()
+}
+
+/// [`succeeds`] through the API.
+async fn succeeds_at(t: &Target, path: &str, key: &str, body: Value) {
+    let id = post(t, path, key, body).await;
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let op = loop {
+        let op = operation(t, id).await;
+        if op.phase.is_terminal() {
+            break op;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{op:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{path}: {op:?}");
 }
 
 async fn succeeds(t: &Target, store: &Store, path: &str, key: &str, body: Value) {
@@ -278,20 +325,16 @@ struct Restarted {
 fn real_kill(phase: OperationPhase, hang: Option<&str>, v2_dockerfile: &str) -> Restarted {
     let host = Host::new();
     let port = free_port();
+    let child = host.spawn();
     let rt = runtime();
-    let (running, v1, killed) = rt.block_on(async {
-        let running = ship_daemon::start(&host.config).await.unwrap();
-        let t = target(&running);
-        let store = running.store();
-        store
-            .get_or_create_project(&Slug::parse("app").unwrap())
-            .await
-            .unwrap();
-        let secret = json!({ "name": "TOKEN", "value": SECRET });
-        succeeds(&t, store, "/api/v1/projects/app/secrets", "s1", secret).await;
+    let (v1, killed) = rt.block_on(async {
+        let t = host.target();
+        // The upload creates the project the secret is set on.
         let v1 = upload(&t, SERVER, "v1").await;
+        let secret = json!({ "name": "TOKEN", "value": SECRET });
+        succeeds_at(&t, "/api/v1/projects/app/secrets", "s1", secret).await;
         let body = json!({ "revision_id": v1, "port": port.to_string() });
-        succeeds(&t, store, "/api/v1/projects/app/deployments", "d1", body).await;
+        succeeds_at(&t, "/api/v1/projects/app/deployments", "d1", body).await;
         assert_eq!(served(port).as_deref(), Some("v1"));
 
         let v2 = upload(&t, v2_dockerfile, "v2").await;
@@ -302,7 +345,7 @@ fn real_kill(phase: OperationPhase, hang: Option<&str>, v2_dockerfile: &str) -> 
         let killed = post(&t, "/api/v1/projects/app/deployments", "d2", body).await;
         let deadline = tokio::time::Instant::now() + TIMEOUT;
         loop {
-            let op = store.get_operation(killed).await.unwrap();
+            let op = operation(&t, killed).await;
             let held = hang.is_none_or(|h| host.fake.join(format!("at_{h}")).exists());
             if op.phase == phase && held {
                 break;
@@ -311,15 +354,14 @@ fn real_kill(phase: OperationPhase, hang: Option<&str>, v2_dockerfile: &str) -> 
             assert!(tokio::time::Instant::now() < deadline, "{op:?}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        (running, v1, killed)
+        (v1, killed)
     });
-    rt.shutdown_background();
-    std::mem::forget(running);
+    // Killed: SIGKILL, nothing shuts down, nothing is cleaned up.
+    child.kill();
     let before = host.invocations().len();
     for h in ["build", "image", "up"] {
         let _ = fs::remove_file(host.fake.join(format!("hang_{h}")));
     }
-    let rt = runtime();
     let running = rt.block_on(ship_daemon::start(&host.config)).unwrap();
     Restarted {
         host,
