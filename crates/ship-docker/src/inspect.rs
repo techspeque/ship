@@ -78,8 +78,8 @@ pub fn parse_dependencies(
     let mut out = BTreeMap::new();
     for item in &items {
         let raw = label_map(item.pointer("/Config/Labels"));
-        let ours = ShipLabels::parse(&raw)
-            .is_some_and(|l| l.service.is_some() && selector.matches(&l));
+        let ours =
+            ShipLabels::parse(&raw).is_some_and(|l| l.service.is_some() && selector.matches(&l));
         let Some(service) = raw.get(COMPOSE_SERVICE_LABEL).filter(|_| ours) else {
             continue;
         };
@@ -484,7 +484,8 @@ mod tests {
                        "com.docker.compose.depends_on": "db"})
             ),
         ]);
-        let got = parse_dependencies(doc.to_string().as_bytes(), &Selector::environment(e)).unwrap();
+        let got =
+            parse_dependencies(doc.to_string().as_bytes(), &Selector::environment(e)).unwrap();
         let dep = |service: &str, condition: &str| Dependency {
             service: service.to_owned(),
             condition: condition.to_owned(),

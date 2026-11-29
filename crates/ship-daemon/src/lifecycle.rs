@@ -458,7 +458,15 @@ async fn restart(
         ),
     )
     .await?;
-    step(ctx, d, project, Step::Stop, &names, "stopping before the restart").await?;
+    step(
+        ctx,
+        d,
+        project,
+        Step::Stop,
+        &names,
+        "stopping before the restart",
+    )
+    .await?;
     start_in_order(ctx, d, env, project, &names, "starting in dependency order").await
 }
 
@@ -582,9 +590,7 @@ fn condition_met(condition: &str, observed: Option<&Observation>) -> bool {
         "service_healthy" => {
             *container == ContainerState::Running && *health == HealthCheck::Passing
         }
-        "service_completed_successfully" => {
-            *container == ContainerState::Exited { exit_code: 0 }
-        }
+        "service_completed_successfully" => *container == ContainerState::Exited { exit_code: 0 },
         _ => *container == ContainerState::Running,
     }
 }

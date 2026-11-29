@@ -80,9 +80,15 @@ impl Daemon {
             ("idempotency-key", key),
         ];
         let body = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
-        let r = client::post(&self.target, path, &headers, RequestBody::bytes(body), TIMEOUT)
-            .await
-            .unwrap();
+        let r = client::post(
+            &self.target,
+            path,
+            &headers,
+            RequestBody::bytes(body),
+            TIMEOUT,
+        )
+        .await
+        .unwrap();
         let json: Value = serde_json::from_slice(&r.body).unwrap();
         assert_eq!(r.status, 202, "{json}");
         let id: OperationId = json["id"].as_str().unwrap().parse().unwrap();
@@ -186,7 +192,9 @@ async fn restart_starts_a_dependent_only_once_its_dependency_is_healthy() {
     assert_eq!(docker(&["exec", &app, "cat", "/shared/app"]), "ok");
 
     // Restarted together, app comes up only after db is healthy again.
-    let op = d.post("/api/v1/projects/app/restart", "restart", None).await;
+    let op = d
+        .post("/api/v1/projects/app/restart", "restart", None)
+        .await;
     assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
     assert_eq!(docker(&["exec", &app, "cat", "/shared/app"]), "ok\nok");
 
