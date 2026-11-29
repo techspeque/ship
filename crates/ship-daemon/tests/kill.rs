@@ -38,8 +38,9 @@ const SECRET: &str = "hunter2-kill-secret";
 
 /// A fake `docker`. Every invocation is appended to `$FAKE_DIR/log` as
 /// one line of `[arg]`s before anything else. It answers as `deploy.rs`'s
-/// fake does, except that each build is a new image (its id follows the
-/// tag it is read by, so no deployment here keeps a container, fix-0013),
+/// fake does, except that each build is a new image (its id and its layer
+/// follow the tag it is read by, so no deployment here keeps a container,
+/// fix-0013, f-065),
 /// and holds one command open while `$FAKE_DIR/hang_<what>`
 /// exists, having touched `$FAKE_DIR/at_<what>`:
 /// - `build`: `compose … build`, before building;
@@ -86,7 +87,7 @@ case "$first" in
     ref=""
     for a in "$@"; do ref="$a"; done
     img=$(printf '%s%s' "$(printf '%s' "$ref" | cksum | cut -d' ' -f1)" "$ID" | cut -c1-64)
-    echo "[{\"Id\":\"sha256:$img\",\"Config\":{\"ExposedPorts\":{\"3000/tcp\":{}},\"Volumes\":null}}]"
+    echo "[{\"Id\":\"sha256:$img\",\"Config\":{\"ExposedPorts\":{\"3000/tcp\":{}},\"Volumes\":null},\"RootFS\":{\"Layers\":[\"sha256:$img\"]}}]"
     exit 0;;
   container)
     hold container

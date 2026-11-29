@@ -866,9 +866,13 @@ async fn several_services_deploy_with_read_only_snapshot_binds() {
     let web = &over["services"]["web"];
     // Named by its content (fix-0013), after the build under the release's
     // tag; the image's own labels carry the shared release.
+    // not by its id (f-065).
     let id = format!("{HEX}0");
-    let tag = format!("ship_{}-web:{id}", env.id);
-    assert_eq!(web["image"], tag.as_str());
+    let tag = web["image"].as_str().unwrap();
+    let hex = tag
+        .strip_prefix(&format!("ship_{}-web:", env.id))
+        .unwrap_or_else(|| panic!("{tag}"));
+    assert!(hex.len() == 64 && hex != id, "{tag}");
     assert!(
         f.invocations()
             .contains(&format!("[image][tag][--][sha256:{id}][{tag}]")),

@@ -381,9 +381,13 @@ async fn a_dockerfile_deploys_and_records_its_route() {
     let web = &doc["services"]["web"];
     assert_eq!(web["build"]["context"], snapshot.to_str().unwrap());
     assert_eq!(web["build"]["dockerfile"], "Dockerfile");
-    // Built under the release's tag, then named by its content (fix-0013).
-    let tag = format!("ship_{}-web:{FAKE_ID}", env.id);
-    assert_eq!(web["image"], tag.as_str());
+    // Built under the release's tag, then named by its content (fix-0013),
+    // not by its id (f-065).
+    let tag = web["image"].as_str().unwrap();
+    let hex = tag
+        .strip_prefix(&format!("ship_{}-web:", env.id))
+        .unwrap_or_else(|| panic!("{tag}"));
+    assert!(hex.len() == 64 && hex != FAKE_ID, "{tag}");
     assert!(
         f.invocations()
             .contains(&format!("[image][tag][--][sha256:{FAKE_ID}][{tag}]")),

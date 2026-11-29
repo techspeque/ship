@@ -61,8 +61,8 @@ use ship_core::{
 };
 use ship_docker::labels::RELEASE_LABEL;
 use ship_docker::{
-    ComposeFiles, ComposeProject, DeployLabels, DockerError, Line, Runner, Selector, UpOptions,
-    compose, containers, inspect_image, labels_override, tag_image,
+    ComposeFiles, ComposeProject, DeployLabels, DockerError, ImageInfo, Line, Runner, Selector,
+    UpOptions, compose, containers, inspect_image, labels_override, tag_image,
 };
 use ship_net::TailnetAddress;
 use ship_store::{
@@ -117,13 +117,16 @@ pub fn service_image_tag(environment: EnvironmentId, service: &str, release: Rel
 }
 
 /// The tag Ship gives an image it built for `service`, by its content:
-/// `ship_<env id>-<service>:<the 64 hex digits of the image id>`. The same
-/// content always has the same tag and the tag never moves, so an
-/// unchanged service's files name the same image from one release to the
-/// next, and an earlier release's files still name its own image
-/// (fix-0013).
-pub fn content_tag(environment: EnvironmentId, service: &str, image_id: &str) -> String {
-    let hex = image_id.strip_prefix("sha256:").unwrap_or(image_id);
+/// `ship_<env id>-<service>:<the 64 hex digits of the SHA-256 of its
+/// content>` ([`ImageInfo::content`]), not of its id: the containerd image
+/// store gives each build of the same content a new id (f-065). The same
+/// content always has the same tag and the tag never moves
+/// ([`tag_by_content`]), so an unchanged service's files name the same
+/// image from one release to the next, and an earlier release's files
+/// still name its own image (fix-0013).
+pub fn content_tag(environment: EnvironmentId, service: &str, image: &ImageInfo) -> String {
+    let digest = Sha256::digest(image.content.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("{}-{service}:{hex}", compose_project_name(&environment))
 }
 
@@ -1011,10 +1014,10 @@ impl Steps<'_> {
         // preparing
         ctx.enter(OperationPhase::Preparing, "reading the built image")
             .await?;
-        let image = inspect_image(&d.docker, &shape.image)
+        let mut image = inspect_image(&d.docker, &shape.image)
             .await
             .map_err(|e| docker_failure(e, ErrorCode::DeployFailed, "reading the built image"))?;
-        shape.image = tag_by_content(d, env.id, SERVICE, &image.id).await?;
+        (shape.image, image.id) = tag_by_content(d, env.id, SERVICE, &image).await?;
         if let Some(spec) = self.job.port {
             let mapping = deploy::map_port(spec, &image.exposed)
                 .map_err(|e| JobFailure::new(ErrorCode::InvalidRequest, e.to_string()))?;
@@ -1354,23 +1357,43 @@ async fn write_files(
     ComposeFiles::new(dir, [compose_path, labels_path]).map_err(internal_docker)
 }
 
-/// Tags the image `id` built for `service` by its content
-/// ([`content_tag`]) and returns the tag.
+/// Tags the image built for `service` by its content ([`content_tag`])
+/// and returns the tag and the id of the image it names. When the tag
+/// already names another image of the same content (an unchanged rebuild
+/// on the containerd image store), it is not moved: the running containers
+/// already use that image, and Compose recreates a container whose image
+/// id differs (f-065).
 pub(crate) async fn tag_by_content(
     d: &Deployer,
     environment: EnvironmentId,
     service: &str,
-    id: &str,
-) -> Result<String, JobFailure> {
-    let tag = content_tag(environment, service, id);
-    tag_image(&d.docker, id, &tag).await.map_err(|e| {
+    image: &ImageInfo,
+) -> Result<(String, String), JobFailure> {
+    let tag = content_tag(environment, service, image);
+    match inspect_image(&d.docker, &tag).await {
+        Ok(named) if named.content == image.content && named.id != image.id => {
+            return Ok((tag, named.id));
+        }
+        // Absent (`image inspect` prints no image, or exits non-zero), or
+        // naming this very image: tagging it is harmless, and the tagging
+        // reports any other failure.
+        Ok(_) | Err(DockerError::Failed { .. } | DockerError::Malformed(_)) => {}
+        Err(e) => {
+            return Err(docker_failure(
+                e,
+                ErrorCode::DeployFailed,
+                &format!("reading the image tag of {service}"),
+            ));
+        }
+    }
+    tag_image(&d.docker, &image.id, &tag).await.map_err(|e| {
         docker_failure(
             e,
             ErrorCode::DeployFailed,
             &format!("tagging the image of {service}"),
         )
     })?;
-    Ok(tag)
+    Ok((tag, image.id.clone()))
 }
 
 pub(crate) fn internal_docker(e: DockerError) -> JobFailure {
@@ -1817,10 +1840,22 @@ mod tests {
     #[test]
     fn content_tags_and_the_carried_record() {
         let env = EnvironmentId::from_parts(1, 2).unwrap();
-        let hex = "ab".repeat(32);
-        let tag = content_tag(env, "web", &format!("sha256:{hex}"));
+        let image = |id: &str, content: &str| ImageInfo {
+            id: format!("sha256:{}", id.repeat(32)),
+            content: content.to_owned(),
+            exposed: Vec::new(),
+            volumes: Vec::new(),
+            labels: None,
+        };
+        let tag = content_tag(env, "web", &image("ab", "{}"));
+        // The SHA-256 of `{}`.
+        let hex = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
         assert_eq!(tag, format!("{}-web:{hex}", compose_project_name(&env)));
         assert!(ship_docker::argv::is_image_reference(&tag), "{tag}");
+        // Another id of the same content has the same tag; other content
+        // has another (f-065).
+        assert_eq!(content_tag(env, "web", &image("cd", "{}")), tag);
+        assert_ne!(content_tag(env, "web", &image("ab", "{\"a\":1}")), tag);
 
         let state = tempfile::tempdir().unwrap();
         let r1 = ReleaseId::from_parts(1, 1).unwrap();

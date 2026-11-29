@@ -663,7 +663,7 @@ pub(crate) async fn steps(
             let reference = tags
                 .get(name)
                 .map_or_else(|| declared.unwrap_or_default().to_owned(), Clone::clone);
-            let info = inspect_image(d.docker(), &reference).await.map_err(|e| {
+            let mut info = inspect_image(d.docker(), &reference).await.map_err(|e| {
                 docker_failure(
                     e,
                     ErrorCode::DeployFailed,
@@ -672,9 +672,11 @@ pub(crate) async fn steps(
             })?;
             ctx.log(&format!("{name}: built image {}", info.id)).await?;
             // An image Ship names is named by its content from here on, so
-            // an unchanged service's files name the same image (fix-0013).
+            // an unchanged service's files name the same image (fix-0013),
+            // the one its running containers use (f-065).
             if tags.contains_key(name) {
-                let tag = tag_by_content(d, env.id, name, &info.id).await?;
+                let tag;
+                (tag, info.id) = tag_by_content(d, env.id, name, &info).await?;
                 tags.insert(name.clone(), tag);
             }
             images.push(info.id);
