@@ -78,6 +78,7 @@ async fn fresh_state_dir_migrates_and_reopens() {
             "config_value",
             "deployment",
             "environment",
+            "exec",
             "observation",
             "operation",
             "operation_event",

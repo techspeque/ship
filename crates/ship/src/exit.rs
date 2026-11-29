@@ -42,7 +42,7 @@ pub fn for_failure(code: &ReceivedCode) -> u8 {
         Some(
             BuildFailed | BuildTimeout | DeployFailed | PortConflict | HealthCheckFailed
             | NoBuildDefinition | ComposeRejected | InvalidRequest | DigestMismatch
-            | PayloadTooLarge | UnsafeSnapshot,
+            | PayloadTooLarge | UnsafeSnapshot | CommandFailed,
         ) => FAILED,
         Some(ConfirmationRequired) => CONFIRMATION_REQUIRED,
         Some(DockerUnavailable) => DOCKER_UNAVAILABLE,

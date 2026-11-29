@@ -58,8 +58,12 @@ const STOP_ROUTE: &str = "/api/v1/projects/{project}/stop";
 const RESTART_ROUTE: &str = "/api/v1/projects/{project}/restart";
 const REDEPLOY_ROUTE: &str = "/api/v1/projects/{project}/redeploy";
 const REMOVE_ROUTE: &str = "/api/v1/projects/{project}/remove";
+/// `POST`: `ship exec`, one command in a service ([`crate::exec`]).
+const EXEC_ROUTE: &str = "/api/v1/projects/{project}/exec";
 /// `GET`: the deployment an operation recorded.
 const OPERATION_DEPLOYMENT_ROUTE: &str = "/api/v1/operations/{id}/deployment";
+/// `GET`: what an `exec` operation ran in and its exit code.
+const OPERATION_EXEC_ROUTE: &str = "/api/v1/operations/{id}/exec";
 /// `GET`: a setting; `POST`: change it.
 const SETTING_ROUTE: &str = "/api/v1/settings/{key}";
 /// `GET`: a project's setting in effect; `POST`: change the project's own.
@@ -150,6 +154,7 @@ pub fn router_with(
         .route(RESTART_ROUTE, post(restart))
         .route(REDEPLOY_ROUTE, post(redeploy))
         .route(REMOVE_ROUTE, post(remove))
+        .route(EXEC_ROUTE, post(exec))
         .route(SETTING_ROUTE, get(setting).post(set_setting))
         .route(
             PROJECT_SETTING_ROUTE,
@@ -162,6 +167,7 @@ pub fn router_with(
         .route(OPERATION_ROUTE, get(operation))
         .route(OPERATION_EVENTS_ROUTE, get(operation_events))
         .route(OPERATION_DEPLOYMENT_ROUTE, get(operation_deployment))
+        .route(OPERATION_EXEC_ROUTE, get(operation_exec))
         // Everything else is the UI, which keeps `/api/*`'s JSON 404.
         .fallback(crate::ui::fallback)
         .with_state(AppState {
@@ -362,6 +368,41 @@ async fn remove(
         &headers,
     )
     .await
+}
+
+// ---- exec ----
+
+/// `ship exec`: see [`crate::exec::handle`].
+async fn exec(
+    State(state): State<AppState>,
+    Path(project): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let cx = crate::exec::ExecContext {
+        store: &state.store,
+        queue: &state.queue,
+        deployer: &state.deployer,
+    };
+    crate::exec::handle(cx, &project, uri.query(), &headers, &body).await
+}
+
+/// What an `exec` operation ran in and how it ended
+/// ([`crate::exec::view`]); `404` when it ran no command.
+async fn operation_exec(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let op = match find_operation(&state.store, &id).await {
+        Ok(op) => op,
+        Err(response) => return response,
+    };
+    match crate::exec::view(&state.store, op.id).await {
+        Ok(Some(view)) => Json(view).into_response(),
+        Ok(None) => error_response(
+            ApiError::new(ErrorCode::NotFound, "the operation ran no command")
+                .with_operation(op.id),
+        ),
+        Err(e) => database_error(&e),
+    }
 }
 
 // ---- pushes ----

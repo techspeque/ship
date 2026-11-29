@@ -20,6 +20,8 @@ use ship_docker::{
 /// A fake `docker`: appends each invocation's arguments, one `[arg]` each,
 /// as one line to `$FAKE_DOCKER_LOG`. With `$FAKE_STDERR` set it prints it
 /// to stderr and exits 1. For `logs` it prints one line to each stream.
+/// `container exec` prints one line to each stream, sleeps
+/// `$FAKE_EXEC_SLEEP` seconds if set and exits `$FAKE_EXEC_EXIT` (0).
 /// A container listing (`ps`, not `network ls`) prints `$FAKE_IDS` and
 /// `container inspect` prints `$FAKE_INSPECT`. Anything else succeeds with
 /// no output (an empty project).
@@ -32,6 +34,12 @@ if [ -n "$FAKE_STDERR" ]; then
   exit 1
 fi
 first="$1"
+if [ "$1" = container ] && [ "$2" = exec ]; then
+  echo "exec-out"
+  echo "exec-err" >&2
+  [ -n "$FAKE_EXEC_SLEEP" ] && sleep "$FAKE_EXEC_SLEEP"
+  exit "${FAKE_EXEC_EXIT:-0}"
+fi
 for a in "$@"; do
   case "$a" in
     logs)
@@ -344,4 +352,71 @@ async fn a_missing_socket_is_unreachable() {
     assert!(err.is_unreachable(), "{err:?}");
     let err = compose::ps(&r, &project()).await.unwrap_err();
     assert!(err.is_unreachable(), "{err:?}");
+}
+
+// ---- exec (feat-0002) ----
+
+#[tokio::test]
+async fn exec_streams_both_outputs_and_returns_the_exit_code() {
+    use ship_docker::argv::container_exec;
+    use ship_docker::exec::exec;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let words = ["./migrate", "--privileged", "-v"];
+    for (code, want) in [("0", 0), ("3", 3), ("127", 127)] {
+        let r = runner(&log, "").env("FAKE_EXEC_EXIT", code);
+        let mut lines: Vec<Line> = Vec::new();
+        let got = exec(&r, OURS, &words, T, &mut |l| lines.push(l))
+            .await
+            .unwrap();
+        assert_eq!(got, want);
+        let mut seen: Vec<(Stream, String)> =
+            lines.into_iter().map(|l| (l.stream, l.text)).collect();
+        seen.sort_by_key(|(s, _)| *s == Stream::Stderr);
+        assert_eq!(
+            seen,
+            [
+                (Stream::Stdout, "exec-out".to_owned()),
+                (Stream::Stderr, "exec-err".to_owned())
+            ]
+        );
+    }
+    let calls = invocations(&log);
+    let want = bracketed(&container_exec(OURS, &words).unwrap());
+    assert_eq!(
+        want,
+        format!("[container][exec][--][{OURS}][./migrate][--privileged][-v]")
+    );
+    assert!(calls.iter().all(|c| c == &want), "{calls:?}");
+}
+
+#[tokio::test]
+async fn exec_unreachable_timeout_and_bad_input() {
+    use ship_docker::exec::exec;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let r = runner(
+        &log,
+        "Cannot connect to the Docker daemon at unix:///fake.sock. Is the docker daemon running?",
+    );
+    let err = exec(&r, OURS, &["true"], T, &mut |_| {}).await.unwrap_err();
+    assert!(err.is_unreachable(), "{err:?}");
+
+    let r = runner(&log, "").env("FAKE_EXEC_SLEEP", "5");
+    let err = exec(&r, OURS, &["true"], Duration::from_millis(300), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DockerError::Timeout(_)), "{err:?}");
+
+    let before = invocations(&log).len();
+    let r = runner(&log, "");
+    assert!(matches!(
+        exec(&r, "not-an-id", &["true"], T, &mut |_| {}).await,
+        Err(DockerError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        exec(&r, OURS, NO, T, &mut |_| {}).await,
+        Err(DockerError::InvalidArgument(_))
+    ));
+    assert_eq!(invocations(&log).len(), before, "nothing was run");
 }

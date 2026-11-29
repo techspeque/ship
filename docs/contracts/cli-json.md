@@ -18,6 +18,7 @@ API may change at any time.
 | `ship deployments PROJECT -o json` | one object, newest first | `deployments.json` | Phase 1 |
 | `ship logs PROJECT[/SERVICE] -o json` | one object per line | `logs.jsonl` | Phase 1 |
 | `ship push --wait -o json` | one object per line, the last with `"type": "result"` | `push-wait-succeeded.jsonl`, `push-wait-failed.jsonl` | Phase 1 |
+| `ship exec PROJECT[/SERVICE] -o json -- COMMAND…` | one object per line, the last with `"type": "result"` | `exec-succeeded.jsonl`, `exec-failed.jsonl` | Phase 1 (feat-0002) |
 
 The four Phase 1 fixtures were written before the code, on 2026-11-27, to
 fix the shapes Gaia's adapter is planned against. The Phase 1 slices make
@@ -167,3 +168,41 @@ and no `--confirm`, nothing sent; 90, 92, 93 and 94 as for `ship push`.
   because its dependency was not ready yet is restarted in dependency
   order (a `recover` operation, above). `ship settings set
   recovery.restart off [--project P]` turns that off; `on` is the default.
+
+## `ship exec`
+
+`ship exec PROJECT[/SERVICE] [--env E] -- COMMAND [ARG...]` runs one
+command in a running container of a service (feat-0002, 2026-11-29), for a
+migration say. `PROJECT` alone is the only service of a project that has
+one. The words after `--` are the command's, passed to it as they are:
+never to Docker, never through a shell. There is no TTY and no stdin, and
+the container's own user, environment and working directory are used. It
+never starts a new container.
+
+It is an operation of kind `exec` on the environment's lock: it waits for an
+operation in flight on the environment, and a deployment waits for it. It is
+recorded as the operation, its events and log, and one audit event (action
+`exec`, the service, the command redacted); it is not a deployment, so
+`ship deployments` and `ship status` do not show it. Refused, running
+nothing: a removed or stopped environment, a service stopped on purpose or
+with no running container. The command may run up to the host's build
+timeout; past it Ship stops waiting and fails `command_failed`, and the
+process may still run in the container.
+
+With `-o text` the command's output is printed on stdout as it comes, its
+stdout and stderr merged in the order received; Ship's own lines (what it
+runs where, a failure, the operation id) go to stderr. With `-o json`,
+`"type": "event"` lines (the operation's events, the terminal one left out)
+and exactly one last `"type": "result"` line: `operation_id`, `status`,
+`failure`, `project {id, slug}`, `environment {id, name}`, `service {id,
+name}` and `exit_code`, the command's exit code, `null` when it did not run
+to an exit. Before the daemon answered, the ids are `null` and `failure.code`
+is the exit code's name, as for `ship push`.
+
+Exit status: **the command's own exit code** when it ran to an exit (0 to
+255), so a script can use `ship exec` as it would the command. When it did
+not: 1 refused or failed before it ran (also an unknown project or service,
+or several services and no `/SERVICE`) or ran past the timeout; 2 usage
+(no `--`, no command); 90, 91, 92, 93, 94 and 99 as for `ship push`. A
+command may itself exit 1 or 90 to 99; `exit_code` in `-o json` tells the
+two apart.

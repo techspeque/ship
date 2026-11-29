@@ -177,6 +177,83 @@ pub fn lifecycle_path(project: &Slug, action: &str) -> String {
     format!("{PROJECTS_PATH}/{}/{action}", project.as_str())
 }
 
+// ---- exec (feat-0002) ----
+
+/// `ship exec`: one command run in a running container of a service.
+pub const EXEC_KIND: &str = "exec";
+/// Most words a command of [`ExecRequest`] may have.
+pub const MAX_EXEC_WORDS: usize = 256;
+/// Most bytes the words of an [`ExecRequest`] may hold together.
+pub const MAX_EXEC_BYTES: usize = 64 * 1024;
+
+/// `POST` (with [`config_query`] naming `env` and `service`) an
+/// [`ExecRequest`]: run one command in a running container of the service,
+/// answered `202` with its `exec` operation. Needs an idempotency key.
+/// With no `service`, the environment's only service.
+pub fn exec_path(project: &Slug) -> String {
+    format!("{PROJECTS_PATH}/{}/exec", project.as_str())
+}
+
+/// The command `ship exec` runs: the program and its arguments, passed to
+/// it as they are, never to Docker and never through a shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecRequest {
+    pub command: Vec<String>,
+}
+
+/// Why `command` cannot be run, or `None`: no words, an empty program, a
+/// NUL in a word, more than [`MAX_EXEC_WORDS`] words or [`MAX_EXEC_BYTES`]
+/// bytes.
+pub fn check_exec_command(command: &[String]) -> Option<String> {
+    let Some(program) = command.first() else {
+        return Some("the command has no words".to_owned());
+    };
+    if program.is_empty() {
+        return Some("the command's program is empty".to_owned());
+    }
+    if command.iter().any(|w| w.contains('\0')) {
+        return Some("a word of the command holds a NUL".to_owned());
+    }
+    if command.len() > MAX_EXEC_WORDS {
+        return Some(format!(
+            "the command has {} words, more than {MAX_EXEC_WORDS}",
+            command.len()
+        ));
+    }
+    let bytes: usize = command.iter().map(String::len).sum();
+    if bytes > MAX_EXEC_BYTES {
+        return Some(format!(
+            "the command holds {bytes} bytes, more than {MAX_EXEC_BYTES}"
+        ));
+    }
+    None
+}
+
+/// `GET`: the [`ExecView`] of an `exec` operation; `404` when the
+/// operation ran no command.
+pub fn operation_exec_path(id: OperationId) -> String {
+    format!("{OPERATIONS_PATH}/{id}/exec")
+}
+
+/// What an `exec` operation ran in, and how the command ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecView {
+    pub operation_id: OperationId,
+    pub project: ProjectRef,
+    pub environment: NamedRef<EnvironmentId>,
+    pub service: NamedRef<ServiceId>,
+    /// The command's exit code; `null` until it exited, and when it never
+    /// ran to an exit (refused, killed at the timeout, interrupted).
+    pub exit_code: Option<i32>,
+}
+
+/// An object by id and name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedRef<I> {
+    pub id: I,
+    pub name: String,
+}
+
 /// `POST`: `ship push`. The body is a snapshot exactly as for
 /// [`uploads_path`], with the same headers; the query carries the
 /// deployment's options ([`push_query`]). One `push` operation on the
@@ -1469,5 +1546,23 @@ mod tests {
         let back: SetSecretRequest =
             serde_json::from_value(json!({ "name": "TOKEN", "value": "v" })).unwrap();
         assert_eq!((back.env, back.service), (None, None));
+    }
+
+    #[test]
+    fn exec_commands_are_checked() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(check_exec_command(&words(&["./migrate", "--up", ""])), None);
+        assert!(check_exec_command(&[]).is_some());
+        assert!(check_exec_command(&words(&["", "x"])).is_some());
+        assert!(check_exec_command(&words(&["a\0b"])).is_some());
+        assert!(check_exec_command(&vec!["x".to_owned(); MAX_EXEC_WORDS + 1]).is_some());
+        assert!(check_exec_command(&[String::from("x").repeat(MAX_EXEC_BYTES + 1)]).is_some());
+        let slug = Slug::parse("my-app").unwrap();
+        assert_eq!(exec_path(&slug), "/api/v1/projects/my-app/exec");
+        let op = OperationId::from_parts(1, 1).unwrap();
+        assert_eq!(
+            operation_exec_path(op),
+            format!("/api/v1/operations/{op}/exec")
+        );
     }
 }

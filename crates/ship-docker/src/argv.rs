@@ -8,7 +8,12 @@
 //! crate can run Docker with an argument vector of its own.
 //!
 //! There is deliberately no builder for `down -v`, `--volumes`, `volume rm`,
-//! `volume prune`, `exec` or `run`.
+//! `volume prune` or `run`. The one exception to [`DENIED`] is
+//! [`container_exec`] (feat-0002), built by its own check: `exec` with no
+//! option at all, then `--`, a container id and the command's words. Docker
+//! reads nothing after `--` as its own flag, so the words reach the command
+//! only; there is no `-i`, `-t`, `--user`, `--env` or `--privileged`, and
+//! nothing that starts a new container.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -408,6 +413,40 @@ pub fn container_logs(id: &str, options: LogOptions) -> Result<Argv, DockerError
     Argv::checked("container logs", args)
 }
 
+/// The Docker part of [`container_exec`], before `--`: no option at all.
+const EXEC_HEAD: [&str; 2] = ["container", "exec"];
+
+/// `container exec -- <id> <word>…`: runs `command` in the running
+/// container `id`, with no TTY, no stdin and the container's own user,
+/// environment and working directory.
+///
+/// The only builder that names `exec`, which stays in [`DENIED`] for every
+/// other. Every word follows `--` and the id, where Docker passes it to the
+/// command and reads no flag from it, so a word may start with `-`. The id
+/// must be a Docker object id; the words must pass
+/// [`ship_core::api::check_exec_command`].
+pub fn container_exec<S: AsRef<str>>(id: &str, command: &[S]) -> Result<Argv, DockerError> {
+    if !is_object_id(id) {
+        return Err(DockerError::InvalidArgument(format!(
+            "`{id}` is not a Docker object id"
+        )));
+    }
+    let words: Vec<String> = command.iter().map(|w| w.as_ref().to_owned()).collect();
+    if let Some(why) = ship_core::api::check_exec_command(&words) {
+        return Err(DockerError::InvalidArgument(why));
+    }
+    let mut args: Vec<OsString> = EXEC_HEAD.iter().map(OsString::from).collect();
+    args.push("--".into());
+    args.push(id.into());
+    args.extend(words.into_iter().map(OsString::from));
+    // Not `Argv::checked`, which refuses `exec`: the head is the constant
+    // above, whose only denied token is `exec` (tested).
+    Ok(Argv {
+        command: "container exec",
+        args,
+    })
+}
+
 /// `ps --all --quiet --no-trunc --filter label=…`: containers carrying
 /// Ship's labels for the selector.
 pub fn container_ids(selector: &Selector) -> Result<Argv, DockerError> {
@@ -620,6 +659,54 @@ mod tests {
         for a in &args[split..].iter().skip(1).collect::<Vec<_>>() {
             assert!(!a.starts_with('-'), "{a} in {args:?}");
         }
+    }
+
+    const CONTAINER: &str = "4f9a1c0d2e3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5";
+
+    #[test]
+    fn exec_puts_every_word_after_the_id() {
+        let argv = container_exec(
+            CONTAINER,
+            &["./manage.py", "migrate", "--privileged", "-v", "sh", "-c"],
+        )
+        .unwrap();
+        assert_eq!(argv.command(), "container exec");
+        assert_eq!(
+            strs(&argv),
+            [
+                "container",
+                "exec",
+                "--",
+                CONTAINER,
+                "./manage.py",
+                "migrate",
+                "--privileged",
+                "-v",
+                "sh",
+                "-c"
+            ]
+        );
+        // Docker's part holds no option and no denied token but `exec`.
+        let head: Vec<&str> = EXEC_HEAD.to_vec();
+        assert_eq!(head, ["container", "exec"]);
+        for a in head {
+            assert!(a == "exec" || !DENIED.contains(&a), "{a}");
+            assert!(!a.starts_with('-'), "{a}");
+        }
+        // `exec` is still refused for any other argv.
+        assert!(Argv::checked("x", vec!["container".into(), "exec".into()]).is_err());
+    }
+
+    #[test]
+    fn exec_refuses_a_bad_id_or_command() {
+        for id in ["", "web", "-it", "ABCDEF123456", "abc"] {
+            assert!(container_exec(id, &["true"]).is_err(), "{id}");
+        }
+        assert!(container_exec(CONTAINER, NO).is_err());
+        assert!(container_exec(CONTAINER, &["", "x"]).is_err());
+        assert!(container_exec(CONTAINER, &["a\0b"]).is_err());
+        let many = vec!["x"; ship_core::api::MAX_EXEC_WORDS + 1];
+        assert!(container_exec(CONTAINER, &many).is_err());
     }
 
     #[test]

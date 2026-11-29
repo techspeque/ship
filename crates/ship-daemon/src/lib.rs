@@ -12,7 +12,8 @@
 //! uploads it left half-written ([`upload::clean_staging`]),
 //! starts the operation [`queue`] and
 //! serves the router in [`http`] (uploads, [`deploy`]ments, [`push`]es,
-//! [`settings`] and [`config`] values and secrets among its routes), with
+//! [`settings`] and [`config`] values and secrets, and [`exec`] among its
+//! routes), with
 //! the embedded UI ([`ui`]) as its
 //! fallback; it also starts the [`observe`]r, whose first round, at once,
 //! rebuilds observed state from Ship's labelled containers. Before that
@@ -30,6 +31,7 @@ pub mod boot;
 pub mod compose_import;
 pub mod config;
 pub mod deploy;
+pub mod exec;
 pub mod host;
 pub mod http;
 pub mod lifecycle;

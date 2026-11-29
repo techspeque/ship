@@ -19,6 +19,8 @@
 //!   [`ship_core::Observation`]s.
 //! - [`image`]: an image Ship built: its id, `EXPOSE` ports and `VOLUME`
 //!   paths; `image tag`, which names it by its content.
+//! - [`exec`]: one command in a running container of Ship's, its words
+//!   after `--` where Docker reads no flag, no TTY, no stdin (feat-0002).
 //! - [`stream`]: output delivered line by line, stdout and stderr apart.
 //!
 //! Docker unreachable is [`DockerError::Unreachable`], never confused with
@@ -29,6 +31,7 @@
 pub mod argv;
 pub mod compose;
 pub mod error;
+pub mod exec;
 pub mod image;
 pub mod inspect;
 pub mod labels;
