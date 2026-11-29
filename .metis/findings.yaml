@@ -724,3 +724,12 @@ findings:
       file: crates/ship-daemon/tests/real_lifecycle.rs
       commit: 82ad4628d507666231f032c0e3d2f6905e6d214b
       evidence: test restart_starts_a_dependent_only_once_its_dependency_is_healthy
+    - id: f-062
+      date: "2026-11-29"
+      slice: feat-0004
+      severity: P2
+      category: behavior
+      finding: 'crates/ship-daemon/src/boot.rs:195 — Replica aggregation tests late start and failure on different containers: an old unhealthy app replica plus a new healthy replica selects app, although no container is both late and failing. A failing replica also overrides a sibling in Docker restarting state because Failing wins over Waiting, and compose stop targets the whole service. Reproduced against assess in an external harness. Require the candidate conditions on the same container and conservatively skip service-wide mutation when it would touch ineligible or Docker-restarting replicas; add mixed-replica regression tests.'
+      status: open
+      cycle: 1
+      file: crates/ship-daemon/src/boot.rs
