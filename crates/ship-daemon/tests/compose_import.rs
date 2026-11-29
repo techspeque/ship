@@ -679,6 +679,9 @@ async fn the_accept_policy_is_the_daemons_and_is_audited() {
         items[1].starts_with("line 10: services.train.deploy.resources.reservations.devices[0]"),
         "{items:?}"
     );
+    // `count: all`, which Compose writes as -1, reads as all.
+    assert!(items[1].ends_with("count all)"), "{items:?}");
+    assert!(!items[1].contains("-1"), "{items:?}");
     assert_eq!(d["policy"]["scope"], "project");
     assert_eq!(d["policy"]["value"], "accept");
     assert_eq!(d["policy"]["set_by"], "operator");
