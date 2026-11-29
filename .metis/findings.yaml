@@ -718,6 +718,9 @@ findings:
       severity: P2
       category: testing
       finding: crates/ship-daemon/tests/real_lifecycle.rs:181-226 — The real-Engine test exercises only restart, leaving start PROJECT with a never-healthy dependency untested despite brief DoD item 5 explicitly requiring both commands against a real Engine — Add a real-Engine stop/start case asserting health_check_failed, the dependency and dependent names, and that the dependent remains stopped.
-      status: open
+      status: resolved
+      resolved_by: commit 82ad4628d507; test restart_starts_a_dependent_only_once_its_dependency_is_healthy
       cycle: 1
       file: crates/ship-daemon/tests/real_lifecycle.rs
+      commit: 82ad4628d507666231f032c0e3d2f6905e6d214b
+      evidence: test restart_starts_a_dependent_only_once_its_dependency_is_healthy
