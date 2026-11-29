@@ -754,6 +754,9 @@ findings:
       severity: P3
       category: protocol
       finding: crates/ship-daemon/src/boot.rs:479 — The recovery cause event records service names and the watched mark but never the containers StartedAt timestamps, contrary to the brief’s recording contract. Persist the triggering containers start times in the daemon-cause event and assert that evidence in the recovery event test.
-      status: open
+      status: resolved
+      resolved_by: 'commit 58d5a2736654; test a_dependent_docker_started_too_early_is_restarted_alone_in_order; 58d5a27: independently verified with forced post verification'
       cycle: 1
       file: crates/ship-daemon/src/boot.rs
+      commit: 58d5a273665401dcb8d78ea1c7af5cdc6db55602
+      evidence: test a_dependent_docker_started_too_early_is_restarted_alone_in_order
