@@ -1,19 +1,5 @@
 version: 1
 slices:
-    - id: fix-0014
-      title: 'GPU confirm item shows count -1 for count: all'
-      type: fix
-      priority: p3
-      risk: low
-      coder: claude-code/opus-5-5
-      reviewer: codex/gpt-6-astra
-      plan: .metis/plans/phase-1-plan.md
-      plan_section: 'Workstream 1.8: Compose import under the trust profile'
-      coded: true
-      reviewed: true
-      review_cycles: 0
-      notes: 'Gate advisory A-2 (.metis/briefs/phase-1-gate.md, run 1): a GPU reservation with count: all is shown as count -1 in the confirm item of ship push. Show it as all, in text and in -o json if the item is there; a numeric count is unchanged. Test both.'
-      created: "2026-11-28"
     - id: feat-0003
       title: Every client command takes --to, not only push
       type: feat
@@ -41,6 +27,5 @@ slices:
       reviewed: false
       review_cycles: 0
       blocked_by:
-        - fix-0014
         - feat-0003
       created: ""

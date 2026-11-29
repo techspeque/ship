@@ -589,3 +589,17 @@ slices:
       review_cycles: 1
       notes: 'Gate advisory A-3 (.metis/briefs/phase-1-gate.md, run 1): Phase 1 has no Ship command for a one-off command such as a migration; the Dockerfile project needed docker exec once on the host. The Human asked on 2026-11-28 for this to be taken into Phase 1. Add a command that runs one command in a running service of a project, through the daemon, over every transport, non-interactive (no TTY), with the command output streamed and its exit code returned; name, exact shape, exit codes and -o json form are for the brief and must fit docs/contracts/cli-json.md (a new fixture written first). It is an operation like the others: recorded, visible in history, and only for members of the ship group. No secret value in its record. Out of scope: interactive shells, running in a new container.'
       created: "2026-11-28"
+    - id: fix-0014
+      title: 'GPU confirm item shows count -1 for count: all'
+      type: fix
+      priority: p3
+      risk: low
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.8: Compose import under the trust profile'
+      coded: true
+      reviewed: true
+      review_cycles: 0
+      notes: 'Gate advisory A-2 (.metis/briefs/phase-1-gate.md, run 1): a GPU reservation with count: all is shown as count -1 in the confirm item of ship push. Show it as all, in text and in -o json if the item is there; a numeric count is unchanged. Test both.'
+      created: "2026-11-28"
