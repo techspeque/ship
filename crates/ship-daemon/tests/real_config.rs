@@ -261,3 +261,60 @@ async fn a_compose_service_gets_values_and_keeps_what_its_file_declares() {
     assert!(has(&env, "FROM_FILE=file"), "{env:?}");
     down(&d).await;
 }
+
+/// fix-0012: a file that interpolates a Ship secret deploys unedited once
+/// the secret is set, and the value reaches no event or answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a real Docker Engine; CI's docker job runs it"]
+async fn a_compose_file_interpolates_a_ship_secret() {
+    let d = daemon().await;
+    let port = free_port();
+    let file = format!(
+        "services:\n  web:\n    build: .\n    ports:\n      - \"127.0.0.1:{port}:3000\"\n    \
+         environment:\n      TOKEN: ${{DB_PASSWORD:?set DB_PASSWORD}}\n      LEVEL: ${{LEVEL}}\n"
+    );
+    let revision = upload(&d, &[("compose.yaml", file)]).await;
+    let body = json!({ "revision_id": revision.to_string(), "confirm": true });
+    let path = "/api/v1/projects/app/deployments";
+
+    // Unset: fails before anything is recorded, naming the variable.
+    let a = post(&d, path, "d1", body.clone()).await;
+    let first: OperationId = a["id"].as_str().unwrap().parse().unwrap();
+    let op = finished(d.store(), first).await;
+    assert_eq!(op.phase, OperationPhase::Failed, "{op:?}");
+    let code = op.failure_code.as_deref();
+    assert_eq!(code, Some("invalid_request"), "{op:?}");
+    assert_eq!(op.failure_phase, Some(OperationPhase::Validating), "{op:?}");
+    let why = op.failure_message.clone().unwrap_or_default();
+    assert!(why.contains("variable DB_PASSWORD"), "{why}");
+
+    let v = |n: &str, val: &str| json!({ "name": n, "value": val });
+    let secrets = "/api/v1/projects/app/secrets";
+    set(&d, secrets, "s1", v("DB_PASSWORD", SECRET)).await;
+    let mut level = v("LEVEL", TRICKY);
+    level["env"] = json!("development");
+    set(&d, "/api/v1/projects/app/vars", "v1", level).await;
+    let op = deploy(&d, "d2", body).await;
+    let env = served_env(port);
+    assert!(has(&env, &format!("TOKEN={SECRET}")), "{env:?}");
+    assert!(has(&env, &format!("LEVEL={TRICKY}")), "{env:?}");
+
+    for id in [first, op.id] {
+        for path in [
+            format!("/api/v1/operations/{id}"),
+            format!("/api/v1/operations/{id}/events"),
+        ] {
+            let r = client::get(&d.target, &path, TIMEOUT).await.unwrap();
+            let text = String::from_utf8_lossy(&r.body);
+            assert!(!text.contains(SECRET), "{path}: {text}");
+        }
+        for e in d.store().events_after(id, 0).await.unwrap() {
+            assert!(!e.message.contains(SECRET), "{}", e.message);
+        }
+    }
+    let r = client::get(&d.target, "/api/v1/projects/app/deployments", TIMEOUT)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&r.body).contains(SECRET));
+    down(&d).await;
+}

@@ -49,6 +49,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 5,
         sql: include_str!("../migrations/0005_lifecycle.sql"),
     },
+    Migration {
+        version: 6,
+        sql: include_str!("../migrations/0006_exec.sql"),
+    },
 ];
 
 /// The schema version this binary migrates to.

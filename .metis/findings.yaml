@@ -676,3 +676,160 @@ findings:
       file: metis/briefs/fix-0008.md
       commit: 5b5b09cb4624d52fec688cdd85e61e1a2cf31c2e
       evidence: .metis/briefs/fix-0008.md:107
+    - id: f-058
+      date: "2026-11-28"
+      slice: fix-0011
+      severity: P2
+      category: testing
+      finding: .metis/briefs/fix-0011.md:59 — Independent metis verify --post --slice fix-0011 --force exited 1 after the configured 10-minute timeout, last reporting Doc-tests ship_net; verification is not green — diagnose the timeout and obtain a successful post-verification run before review sign-off.
+      status: resolved
+      resolved_by: 'commit 46e375da523f; .metis/project.yaml:33; Not a hang: a full make verify takes 7.5 to 8.7 minutes on the laptop and ran out at the 10-minute limit with two loops running; no stuck test binary was found when sampled. commands.timeout_seconds raised to 1800. Forced post-verify on this tree then ALL GREEN in 10m27s (.metis/runs/fix-0011/verify-post.log).'
+      cycle: 1
+      file: metis/briefs/fix-0011.md
+      commit: 46e375da523f9e20cc3711aaf25677be96105a58
+      evidence: .metis/project.yaml:33
+    - id: f-059
+      date: "2026-11-29"
+      slice: fix-0012
+      severity: P1
+      category: security
+      finding: 'crates/ship-daemon/src/compose_import.rs:199 — The new secret check examines only build, so image: app:${DB_PASSWORD} alongside build: . passes validation and sends the secret-bearing image reference to docker image inspect argv at line 646. A targeted fake-Docker reproduction succeeded and captured the planted secret in argv, violating brief DoD 3. Prevent secret-bearing image references from reaching argv or persisted/API release image metadata, and add a regression test.'
+      status: resolved
+      resolved_by: 'commit 6b3aec266d64; test a_secret_interpolated_into_an_image_reference_is_rejected; 6b3aec2: validation rejects secret-bearing image references before image inspection or release metadata creation.'
+      cycle: 1
+      file: crates/ship-daemon/src/compose_import.rs
+      commit: 6b3aec266d6412352fbeadcf80e917bd2a7284b4
+      evidence: test a_secret_interpolated_into_an_image_reference_is_rejected
+    - id: f-060
+      date: "2026-11-29"
+      slice: fix-0012
+      severity: P1
+      category: security
+      finding: 'crates/ship-daemon/src/compose_import.rs:199 — Secret interpolation outside build also reaches the saved Compose override: volumes: [./conf:/${DB_PASSWORD}] passes validation, and ship_override copies the expanded target at line 481 into labels.yaml. A targeted fake-Docker reproduction succeeded and found the planted secret in that persisted Compose file, violating brief DoD 3. Prevent secret-expanded bind fields from being persisted (reject safely or preserve references), and add a regression test.'
+      status: resolved
+      resolved_by: 'commit e116d1aac3c6; test a_secret_interpolated_into_a_volume_is_rejected_and_saved_nowhere; e116d1a: validation rejects secret-bearing volume fields before the Compose override is persisted.'
+      cycle: 1
+      file: crates/ship-daemon/src/compose_import.rs
+      commit: e116d1aac3c60a005c0356542c7ed174b83f3cbd
+      evidence: test a_secret_interpolated_into_a_volume_is_rejected_and_saved_nowhere
+    - id: f-061
+      date: "2026-11-29"
+      slice: fix-0015
+      severity: P2
+      category: testing
+      finding: crates/ship-daemon/tests/real_lifecycle.rs:181-226 — The real-Engine test exercises only restart, leaving start PROJECT with a never-healthy dependency untested despite brief DoD item 5 explicitly requiring both commands against a real Engine — Add a real-Engine stop/start case asserting health_check_failed, the dependency and dependent names, and that the dependent remains stopped.
+      status: resolved
+      resolved_by: commit 82ad4628d507; test restart_starts_a_dependent_only_once_its_dependency_is_healthy
+      cycle: 1
+      file: crates/ship-daemon/tests/real_lifecycle.rs
+      commit: 82ad4628d507666231f032c0e3d2f6905e6d214b
+      evidence: test restart_starts_a_dependent_only_once_its_dependency_is_healthy
+    - id: f-062
+      date: "2026-11-29"
+      slice: feat-0004
+      severity: P2
+      category: behavior
+      finding: 'crates/ship-daemon/src/boot.rs:195 — Replica aggregation tests late start and failure on different containers: an old unhealthy app replica plus a new healthy replica selects app, although no container is both late and failing. A failing replica also overrides a sibling in Docker restarting state because Failing wins over Waiting, and compose stop targets the whole service. Reproduced against assess in an external harness. Require the candidate conditions on the same container and conservatively skip service-wide mutation when it would touch ineligible or Docker-restarting replicas; add mixed-replica regression tests.'
+      status: resolved
+      resolved_by: 'commit a4852dc7910b; test boot::tests::late_and_failing_must_hold_of_the_same_replica; boot::tests::a_restart_that_would_touch_an_ineligible_replica_is_not_done; a4852dc: independently verified with forced post verification'
+      cycle: 1
+      file: crates/ship-daemon/src/boot.rs
+      commit: a4852dc7910b6437c8b6d4d1f30bb739c679a3a5
+      evidence: test boot::tests::late_and_failing_must_hold_of_the_same_replica; boot::tests::a_restart_that_would_touch_an_ineligible_replica_is_not_done
+    - id: f-063
+      date: "2026-11-29"
+      slice: feat-0004
+      severity: P2
+      category: behavior
+      finding: crates/ship-daemon/src/lib.rs:297 — watched_marks runs after queue::recover at line 211 has marked unfinished operations interrupted with a fresh updated_at. For an unfinished non-deployment operation, boot::watched_marks therefore treats this startup as the last watched time and rejects containers Docker started during downtime; the interrupted-deployment guard does not apply. Capture the pre-start watched marks before interruption bookkeeping updates operation timestamps and add a restart regression with an unfinished non-deployment operation.
+      status: resolved
+      resolved_by: 'commit 56076d737515; test an_operation_left_unfinished_does_not_move_the_watched_mark; 56076d7: independently verified with forced post verification'
+      cycle: 1
+      file: crates/ship-daemon/src/lib.rs
+      commit: 56076d737515a4d6f6811d4c5db48f4deae267d1
+      evidence: test an_operation_left_unfinished_does_not_move_the_watched_mark
+    - id: f-064
+      date: "2026-11-29"
+      slice: feat-0004
+      severity: P3
+      category: protocol
+      finding: crates/ship-daemon/src/boot.rs:479 — The recovery cause event records service names and the watched mark but never the containers StartedAt timestamps, contrary to the brief’s recording contract. Persist the triggering containers start times in the daemon-cause event and assert that evidence in the recovery event test.
+      status: resolved
+      resolved_by: 'commit 58d5a2736654; test a_dependent_docker_started_too_early_is_restarted_alone_in_order; 58d5a27: independently verified with forced post verification'
+      cycle: 1
+      file: crates/ship-daemon/src/boot.rs
+      commit: 58d5a273665401dcb8d78ea1c7af5cdc6db55602
+      evidence: test a_dependent_docker_started_too_early_is_restarted_alone_in_order
+    - id: f-065
+      date: "2026-11-29"
+      slice: fix-0013
+      severity: P2
+      category: behavior
+      finding: 'crates/ship-daemon/src/deploy.rs:1017 — Content tags derived from image inspect Id are not stable for unchanged builds on the real Engine (28.1.1, Compose 2.35.1): the OCI index IDs differ while Config and RootFS are identical, so no-change pushes recreate the built container. Both required acceptance tests fail: real_compose_import.rs:241 (a_push_with_no_change_recreates_nothing_and_a_change_only_its_service) and real_deploy.rs:326 (real_a_push_with_no_change_keeps_the_container). Make unchanged builds retain stable runtime image identity in both deployment paths, preserving immutable release references, and make both real-Engine tests pass.'
+      status: resolved
+      resolved_by: commit 935d22c3826e; test a_push_with_no_change_recreates_nothing_and_a_change_only_its_service; real_a_push_with_no_change_keeps_the_container
+      cycle: 1
+      file: crates/ship-daemon/src/deploy.rs
+      commit: 935d22c3826ecec2b12029fce18c39c206be4973
+      evidence: test a_push_with_no_change_recreates_nothing_and_a_change_only_its_service; real_a_push_with_no_change_keeps_the_container
+    - id: f-066
+      date: "2026-11-29"
+      slice: feat-0002
+      severity: P2
+      category: security
+      finding: 'crates/ship-daemon/src/exec.rs:75 — ExecRequest deserialization errors are returned verbatim without redaction. Reproduced with registered secret review-secret-729 and POST body {"command":"review-secret-729"}: HTTP 400 includes invalid type: string "review-secret-729". This violates the brief requirement that no known secret appear in an API response. Return a value-free validation error or redact the error with the queue redactor before responding, and add a regression test for malformed command bodies containing a registered secret.'
+      status: resolved
+      resolved_by: commit b46bcd0454c6; test a_malformed_body_holding_a_secret_is_refused_without_it
+      cycle: 1
+      file: crates/ship-daemon/src/exec.rs
+      commit: b46bcd0454c6eb6b02f44d54d6b13d2899e98974
+      evidence: test a_malformed_body_holding_a_secret_is_refused_without_it
+    - id: f-067
+      date: "2026-11-29"
+      slice: feat-0003
+      severity: P2
+      category: behavior
+      finding: crates/ship/src/open.rs:67 — open --to lab discards the selected local target socket and probes only --port/default 7180; reproduced exit 0 against a separate healthz listener while lab.sock did not exist, violating the brief requirement to talk to the selected target — make explicit local target selection reach the configured target rather than an unrelated loopback listener, preserving behavior without --to.
+      status: resolved
+      resolved_by: superseded of f-069
+      cycle: 1
+      file: crates/ship/src/open.rs
+      disposition: superseded
+      of: f-069
+    - id: f-068
+      date: "2026-11-29"
+      slice: feat-0003
+      severity: P2
+      category: tests
+      finding: crates/ship/tests/cli_to.rs:163 — the named-target test uses fake SSH hosts instead of the two absent local sockets required by brief lines 67-69, so per-command local routing and socket diagnostics are untested (including open) — add the specified test for every listed command, asserting the lab socket is named, the current socket is not, and config bytes remain unchanged; retain SSH coverage.
+      status: resolved
+      resolved_by: commit 4f705f66cd85; crates/ship/tests/cli_to.rs:193
+      cycle: 1
+      file: crates/ship/tests/cli_to.rs
+      commit: 4f705f66cd85213c9ea40e4753ab0ad0c624ac46
+      evidence: crates/ship/tests/cli_to.rs:193
+    - id: f-069
+      date: "2026-11-29"
+      slice: feat-0003
+      severity: P2
+      category: behavior
+      finding: 're-raise f-067: crates/ship/src/open.rs:83 — after probing the selected local socket, open still calls local() and opens the independent --port/default listener without tying it to that target. Reproduced with separate lab.sock and TCP healthz responders: open --to lab --port <unrelated-port> --no-browser exits 0 and prints the unrelated listener URL. Route the opened UI to the configured local target, preserving behavior without --to.'
+      status: waived
+      cycle: 2
+      file: crates/ship/src/open.rs
+      waiver:
+        by: Adam (the Human)
+        date: "2026-11-29"
+        reason: 'Decided by the Human on 2026-11-29: accepted for Phase 1. With --to on a local target, ship open verifies the target''s own socket and then opens the 127.0.0.1 listener named by --port (default 7180); --port must be that daemon''s listener. It matters only when two Ship daemons run on one machine, and the daemon does not report its listener port to clients today.'
+        residual: ship open --to LOCAL can open another daemon's 127.0.0.1 listener when two daemons run on one machine
+        owner: the Human
+        revisit: Ship Phase 2
+    - id: f-070
+      date: "2026-11-29"
+      slice: feat-0003
+      severity: P3
+      category: docs
+      finding: crates/ship/src/open.rs:43-44 — the Human decision in the brief requires --port help to explain that open --to LOCAL probes the selected socket but does not associate the opened listener with it; that clarification is absent, and lines 8-10 still claim an unrelated listener is never taken for the target. Update both descriptions to say the operator must supply that daemon's listener port. Advisory under narrowed re-review; no behavior change requested.
+      status: advisory
+      cycle: 3
+      file: crates/ship/src/open.rs

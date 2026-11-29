@@ -18,7 +18,9 @@
 //! - [`inspect`]: Ship's containers, selected by [`labels`], read into
 //!   [`ship_core::Observation`]s.
 //! - [`image`]: an image Ship built: its id, `EXPOSE` ports and `VOLUME`
-//!   paths.
+//!   paths; `image tag`, which names it by its content.
+//! - [`exec`]: one command in a running container of Ship's, its words
+//!   after `--` where Docker reads no flag, no TTY, no stdin (feat-0002).
 //! - [`stream`]: output delivered line by line, stdout and stderr apart.
 //!
 //! Docker unreachable is [`DockerError::Unreachable`], never confused with
@@ -29,6 +31,7 @@
 pub mod argv;
 pub mod compose;
 pub mod error;
+pub mod exec;
 pub mod image;
 pub mod inspect;
 pub mod labels;
@@ -40,8 +43,8 @@ pub mod supported;
 pub use argv::{Argv, ComposeFiles, ComposeProject, LogOptions, UpOptions};
 pub use compose::{ComposeConfig, DeployLabels, labels_override};
 pub use error::DockerError;
-pub use image::{ImageInfo, inspect_image};
-pub use inspect::{ContainerObservation, containers};
+pub use image::{ImageInfo, inspect_image, tag_image};
+pub use inspect::{ContainerObservation, Dependency, containers, dependencies};
 pub use labels::{Selector, ShipLabels};
 pub use preflight::preflight;
 pub use runner::{Output, RunError, Runner};

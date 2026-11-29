@@ -234,7 +234,12 @@ fn a_daemon_killed_mid_operation_leaves_it_interrupted_with_its_record() {
         started.await.unwrap();
         (running, submitted.operation.id)
     });
-    runtime.shutdown_background();
+    // Returns once the runtime's tasks are dropped, the accept loop and its
+    // listener with them. `shutdown_background` returns before that, and
+    // the start below then found the old socket still accepting (`InUse`)
+    // on a slow machine. Nothing is shut down in order either way: no task
+    // runs again, so the job is cut short where it was.
+    runtime.shutdown_timeout(Duration::from_secs(30));
     // Never shut down: the socket file, the database connections and the
     // job are abandoned as a killed process would abandon them.
     std::mem::forget(running);

@@ -21,7 +21,7 @@ use ship_core::{
     Slug,
 };
 use ship_daemon::compose_import::{ACCEPT_ACTION, CONFIRM_ACTION, POLICY_ACTOR};
-use ship_daemon::deploy::{FILES_FILE, LABELS_FILE, release_dir};
+use ship_daemon::deploy::{CONTAINERS_FILE, Carried, FILES_FILE, LABELS_FILE, release_dir};
 use ship_daemon::upload::snapshot_dir;
 use ship_daemon::{DeploySettings, Redactor};
 use ship_docker::Runner;
@@ -34,10 +34,16 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const SECRET: &str = "hunter2-compose-secret";
 /// A value only interpolation puts into the model: it is in no pushed file.
 const CANARY: &str = "canary-from-interpolation-7f3e";
+/// The fake's `HEX`: its image id is `sha256:<HEX>0`.
+const HEX: &str = "4f9a1c0d2e3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b";
 
 /// The fake `docker`. Invocations go to `$FAKE_DIR/log`, one line of
 /// `[arg]`s each. It answers:
-/// - `compose … config`: `$FAKE_DIR/config`;
+/// - `compose … config`: `$FAKE_DIR/config`, `@SNAP@` read as the
+///   directory of the first `--file` (the snapshot); first copying the last
+///   `--env-file`, if any, to `$FAKE_DIR/env_seen` and its `ls -l` mode
+///   to `$FAKE_DIR/env_mode`; or, when `$FAKE_DIR/config_fail` exists,
+///   that file on stderr and exit 1;
 /// - `compose … build`: two lines, exiting with `$FAKE_DIR/build_exit`;
 /// - `image inspect`: an image with an id;
 /// - `compose … up`: fails with Docker's port-allocation error once when
@@ -46,7 +52,8 @@ const CANARY: &str = "canary-from-interpolation-7f3e";
 /// - `ps` by Ship's environment label: one container per Ship service id
 ///   in the override last brought up, or `$FAKE_DIR/replicas` of them
 ///   when that file exists; `container inspect`: those
-///   containers, labelled with that override's newest release, running,
+///   containers, each labelled with its service's release in that
+///   override (not its build labels), running,
 ///   with the health status in `$FAKE_DIR/health` if any; when
 ///   `$FAKE_DIR/health_seq` exists, each inspect instead takes its first
 ///   line, one status per container in order, and drops it while another
@@ -62,11 +69,13 @@ first="$1"
 cmd=""
 f1=""
 f2=""
+ef=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--file" ]; then
-    if [ -z "$f1" ]; then f1="$a"; else f2="$a"; fi
+    if [ -z "$f1" ]; then f1="$a"; elif [ -z "$f2" ]; then f2="$a"; fi
   fi
+  if [ "$prev" = "--env-file" ]; then ef="$a"; fi
   if [ -z "$cmd" ]; then
     case "$a" in config|build|up|stop|start|restart|down) cmd="$a";; esac
   fi
@@ -78,6 +87,15 @@ services() {
 }
 replicas() {
   cat "$d/replicas" 2>/dev/null || echo 1
+}
+# The release on the containers of Ship service $1: its own labels block in
+# the override last brought up, not its build labels.
+rel_of() {
+  awk -v s="$1" '/^  "services"/{v=1} /^  "volumes"/{v=0}
+    v && /^      "labels": \{/{inl=1}
+    v && inl && /^        "dev.ship.release"/{r=$0; sub(/.*: "/,"",r); sub(/".*/,"",r)}
+    v && inl && index($0, "\"dev.ship.service\": \"" s "\""){print r; exit}
+    /^      \}/{inl=0}' "$(sed -n 2p "$d/up_files")"
 }
 case "$first" in
   ps)
@@ -99,7 +117,6 @@ case "$first" in
     l=$(sed -n 2p "$d/up_files")
     prj=$(grep -m1 '"dev.ship.project": "prj_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     env=$(grep -m1 '"dev.ship.environment": "env_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
-    rel=$(grep -o '"dev.ship.release": "rel_[a-z0-9]*"' "$l" | sed 's/.*: "\([^"]*\)"/\1/' | sort -u | tail -1)
     seq=""
     if [ -f "$d/health_seq" ]; then
       seq=$(sed -n 1p "$d/health_seq")
@@ -113,6 +130,7 @@ case "$first" in
     k=0
     for s in $(services); do
       k=$((k+1))
+      rel=$(rel_of "$s")
       for j in $(seq 1 "$(replicas)"); do
         n=$((n+1))
         if [ "$n" -gt 1 ]; then out="$out,"; fi
@@ -132,7 +150,13 @@ case "$first" in
   *) exit 64;;
 esac
 case "$cmd" in
-  config) cat "$d/config"; exit 0;;
+  config)
+    if [ -n "$ef" ]; then
+      cp "$ef" "$d/env_seen"
+      ls -l "$ef" | cut -c1-10 > "$d/env_mode"
+    fi
+    if [ -f "$d/config_fail" ]; then cat "$d/config_fail" >&2; exit 1; fi
+    sed "s#@SNAP@#$(dirname "$f1")#g" "$d/config"; exit 0;;
   build)
     echo "#1 building"
     echo "#2 DONE 0.1s" >&2
@@ -655,6 +679,9 @@ async fn the_accept_policy_is_the_daemons_and_is_audited() {
         items[1].starts_with("line 10: services.train.deploy.resources.reservations.devices[0]"),
         "{items:?}"
     );
+    // `count: all`, which Compose writes as -1, reads as all.
+    assert!(items[1].ends_with("count all)"), "{items:?}");
+    assert!(!items[1].contains("-1"), "{items:?}");
     assert_eq!(d["policy"]["scope"], "project");
     assert_eq!(d["policy"]["value"], "accept");
     assert_eq!(d["policy"]["set_by"], "operator");
@@ -840,7 +867,25 @@ async fn several_services_deploy_with_read_only_snapshot_binds() {
     let over: Value =
         serde_json::from_str(&fs::read_to_string(dir.join(LABELS_FILE)).unwrap()).unwrap();
     let web = &over["services"]["web"];
-    assert_eq!(web["image"], format!("ship_{}-web:{release}", env.id));
+    // Named by its content (fix-0013), after the build under the release's
+    // tag; the image's own labels carry the shared release.
+    // not by its id (f-065).
+    let id = format!("{HEX}0");
+    let tag = web["image"].as_str().unwrap();
+    let hex = tag
+        .strip_prefix(&format!("ship_{}-web:", env.id))
+        .unwrap_or_else(|| panic!("{tag}"));
+    assert!(hex.len() == 64 && hex != id, "{tag}");
+    assert!(
+        f.invocations()
+            .contains(&format!("[image][tag][--][sha256:{id}][{tag}]")),
+        "{:?}",
+        f.invocations()
+    );
+    assert_eq!(
+        web["build"]["labels"]["dev.ship.release"],
+        release.to_string()
+    );
     assert_eq!(
         web["volumes"],
         json!([{ "type": "bind", "source": format!("{}/conf", snap.display()), "target": "/etc/app",
@@ -889,6 +934,135 @@ async fn several_services_deploy_with_read_only_snapshot_binds() {
         "{:?}",
         r.images
     );
+}
+
+/// A built `web` and an image-only `db` with a named volume; `web`
+/// bind-mounts a path of the snapshot when `bind` is set.
+fn two_services(bind: bool) -> Value {
+    let mut model = json!({
+        "name": "x",
+        "services": {
+            "web": {
+                "build": { "context": "@SNAP@", "dockerfile": "Dockerfile" },
+                "networks": { "default": null },
+            },
+            "db": {
+                "image": "postgres:16",
+                "volumes": [{ "type": "volume", "source": "data", "target": "/var/lib/postgresql/data" }],
+                "networks": { "default": null },
+            },
+        },
+        "networks": { "default": { "name": "x_default" } },
+        "volumes": { "data": { "name": "x_data" } },
+    });
+    if bind {
+        model["services"]["web"]["volumes"] = json!([{
+            "type": "bind", "source": "@SNAP@/conf", "target": "/etc/app", "read_only": true,
+        }]);
+    }
+    model
+}
+
+/// The release each service's containers carry under `release`, from the
+/// override `up` used.
+fn container_releases(f: &Fixture, release: ReleaseId) -> (String, String) {
+    let over: Value = serde_json::from_str(
+        &fs::read_to_string(release_dir(&f.state, release).join(LABELS_FILE)).unwrap(),
+    )
+    .unwrap();
+    let of = |s: &str| {
+        over["services"][s]["labels"]["dev.ship.release"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    (of("web"), of("db"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unchanged_service_keeps_its_containers_and_a_changed_one_does_not() {
+    let f = fixture().await;
+    // Each push is a new revision of the same definition: only a file no
+    // service reads differs, so each has its own snapshot directory.
+    let push = |n: &'static str, key: &'static str| {
+        let f = &f;
+        async move {
+            let files = [
+                (
+                    "compose.yaml",
+                    "services:\n  web:\n    build: .\n  db:\n    image: postgres:16\n",
+                ),
+                ("Dockerfile", "FROM scratch\n"),
+                ("conf/app.conf", "x"),
+                ("notes.txt", n),
+            ];
+            let rev = upload(f, "app", &files).await;
+            deploy_revision(f, "app", key, rev, true).await
+        }
+    };
+    f.control("config", &two_services(false).to_string());
+    f.control("health", "healthy");
+    let first = push("1", "k1").await;
+    assert_eq!(first.phase, OperationPhase::Succeeded, "{first:?}");
+    let r1 = release_of(&f, "app", first.id).await;
+    assert_eq!(Carried::read(&f.state, r1), Carried::new(r1));
+
+    // The same definition again: a new revision and release; nothing
+    // recreated.
+    let second = push("2", "k2").await;
+    assert_eq!(second.phase, OperationPhase::Succeeded, "{second:?}");
+    let r2 = release_of(&f, "app", second.id).await;
+    assert_ne!(r1, r2);
+    let said = messages(f.store(), second.id).await;
+    for s in ["db", "web"] {
+        let line = format!("{s} is unchanged; its containers, from release {r1}, are kept");
+        assert!(said.contains(&line), "{said:?}");
+    }
+    assert_eq!(container_releases(&f, r2), (r1.to_string(), r1.to_string()));
+    let kept: Value = serde_json::from_str(
+        &fs::read_to_string(release_dir(&f.state, r2).join(CONTAINERS_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        kept,
+        json!({ "kept": { "db": r1.to_string(), "web": r1.to_string() } })
+    );
+    // Verify found the kept containers, and the deployment view lists them.
+    assert!(said.contains(&"db is healthy".to_owned()), "{said:?}");
+    let view = get(&f, &format!("/api/v1/operations/{}/deployment", second.id)).await;
+    assert_eq!(view.status, 200, "{}", view.json);
+    for s in view.json["services"].as_array().unwrap() {
+        assert_eq!(s["status"], "healthy", "{}", view.json);
+    }
+
+    // A config value on db: db is started anew, web is still kept.
+    let a = post(
+        &f,
+        "/api/v1/projects/app/vars",
+        "var-db",
+        &json!({ "name": "MODE", "value": "fast", "env": "development", "service": "db" }),
+    )
+    .await;
+    assert_eq!(a.status, 202, "{}", a.json);
+    let op = finished(f.store(), a.json["id"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+    let third = push("3", "k3").await;
+    assert_eq!(third.phase, OperationPhase::Succeeded, "{third:?}");
+    let r3 = release_of(&f, "app", third.id).await;
+    assert_eq!(container_releases(&f, r3), (r1.to_string(), r3.to_string()));
+
+    // web changes (a bind of the snapshot): web is started anew, db,
+    // unchanged since r3, is kept. The bind's source moves with every
+    // push, so web is started anew the next time too.
+    f.control("config", &two_services(true).to_string());
+    let fourth = push("4", "k4").await;
+    assert_eq!(fourth.phase, OperationPhase::Succeeded, "{fourth:?}");
+    let r4 = release_of(&f, "app", fourth.id).await;
+    assert_eq!(container_releases(&f, r4), (r4.to_string(), r3.to_string()));
+    let fifth = push("5", "k5").await;
+    assert_eq!(fifth.phase, OperationPhase::Succeeded, "{fifth:?}");
+    let r5 = release_of(&f, "app", fifth.id).await;
+    assert_eq!(container_releases(&f, r5), (r5.to_string(), r3.to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1034,4 +1208,265 @@ async fn the_interpolated_model_is_kept_nowhere() {
         let found = bytes.windows(CANARY.len()).any(|w| w == CANARY.as_bytes());
         assert!(!found, "{} holds the interpolated value", path.display());
     }
+}
+
+// ---- interpolation (fix-0012) ----
+
+const INTERPOLATING: &str = "\
+services:
+  web:
+    build: .
+    environment:
+      TOKEN: ${DB_PASSWORD:?set DB_PASSWORD}
+";
+
+fn interpolating_model() -> Value {
+    json!({ "name": "x", "services": { "web": {
+        "build": { "context": "@SNAP@", "dockerfile": "Dockerfile" },
+        "environment": { "TOKEN": CANARY },
+    }}})
+}
+
+/// Sets a config value (`kind` "vars") or a secret ("secrets") of the
+/// project, or of its `development` environment with `env`.
+async fn set_entry(f: &Fixture, kind: &str, name: &str, value: &str, env: bool, key: &str) {
+    let mut body = json!({ "name": name, "value": value });
+    if env {
+        body["env"] = json!("development");
+    }
+    let a = post(f, &format!("/api/v1/projects/app/{kind}"), key, &body).await;
+    assert_eq!(a.status, 202, "{}", a.json);
+    let op = finished(f.store(), a.json["id"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+}
+
+/// The compose invocations running `word`.
+fn compose_calls(f: &Fixture, word: &str) -> Vec<String> {
+    let needle = format!("[{word}]");
+    f.invocations()
+        .into_iter()
+        .filter(|l| l.starts_with("[compose]") && l.contains(&needle))
+        .collect()
+}
+
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interpolation_reads_project_and_environment_entries_from_an_env_file() {
+    let f = fixture().await;
+    let files = [
+        ("compose.yaml", INTERPOLATING),
+        ("Dockerfile", "FROM scratch\n"),
+    ];
+    let rev = upload(&f, "app", &files).await;
+    set_entry(&f, "secrets", "DB_PASSWORD", SECRET, false, "s1").await;
+    set_entry(&f, "vars", "LEVEL", "project", false, "v1").await;
+    set_entry(&f, "vars", "LEVEL", "environment", true, "v2").await;
+    f.config(rev, &interpolating_model()).await;
+    let op = deploy_revision(&f, "app", "d1", rev, true).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+
+    // `config`, `build` and `up` each read the env file; only its path is
+    // in their argv, and no invocation's argv holds the secret.
+    let release = release_of(&f, "app", op.id).await;
+    let dir = release_dir(&f.state, release);
+    let ours = dir.join("env").join("_interpolation.env");
+    for word in ["config", "build", "up"] {
+        let calls = compose_calls(&f, word);
+        assert!(!calls.is_empty(), "no {word}");
+        for call in calls {
+            assert!(call.contains("[--env-file]"), "{call}");
+        }
+    }
+    for word in ["build", "up"] {
+        let call = &compose_calls(&f, word)[0];
+        let wanted = format!("[--env-file][{}]", ours.display());
+        assert!(call.contains(&wanted), "{call}");
+    }
+    for call in f.invocations() {
+        assert!(!call.contains(SECRET), "{call}");
+    }
+
+    // What `config` read: both entries, the environment's value winning,
+    // in a file only the daemon's user reads; gone once read.
+    let seen = fs::read_to_string(f.fake.join("env_seen")).unwrap();
+    let wanted = format!("DB_PASSWORD=\"{SECRET}\"");
+    assert!(seen.contains(&wanted), "{seen}");
+    assert!(seen.contains("LEVEL=\"environment\""), "{seen}");
+    assert!(!seen.contains("LEVEL=\"project\""), "{seen}");
+    let mode = fs::read_to_string(f.fake.join("env_mode")).unwrap();
+    assert_eq!(mode.trim(), "-rw-------");
+    let scratch = f.state.join("interpolation");
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+    assert_eq!(mode_of(&scratch), 0o700);
+
+    // The release keeps its own copy, 0600, named by files.json.
+    assert_eq!(fs::read_to_string(&ours).unwrap(), seen);
+    assert_eq!(mode_of(&ours), 0o600);
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join(FILES_FILE)).unwrap()).unwrap();
+    assert_eq!(manifest["env_files"], json!([ours.to_str().unwrap()]));
+
+    // Names only in the events; no value in any answer.
+    let said = messages(f.store(), op.id).await;
+    let line = "interpolation gets the project's and the environment's config LEVEL; secrets \
+                DB_PASSWORD";
+    assert!(said.contains(&line.to_owned()), "{said:?}");
+    for path in [
+        format!("/api/v1/operations/{}", op.id),
+        format!("/api/v1/operations/{}/events", op.id),
+        "/api/v1/projects/app/deployments".to_owned(),
+        "/api/v1/projects/app/secrets".to_owned(),
+    ] {
+        let body = get(&f, &path).await.body;
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains(SECRET), "{path}: {text}");
+        assert!(!text.contains(CANARY), "{path}: {text}");
+    }
+    // No file outside the env files and the secret store holds the secret.
+    let mut all = Vec::new();
+    files_under(&f.state, &mut all);
+    for path in all {
+        let in_env = path.parent().and_then(Path::file_name) == Some("env".as_ref());
+        let in_store = path.components().any(|c| c.as_os_str() == "secrets");
+        if in_env || in_store {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap_or_default();
+        let found = bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes());
+        assert!(!found, "{} holds the secret", path.display());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_variable_is_named_and_nothing_starts() {
+    let f = fixture().await;
+    let files = [
+        ("compose.yaml", INTERPOLATING),
+        ("Dockerfile", "FROM scratch\n"),
+    ];
+    let rev = upload(&f, "app", &files).await;
+    // Compose's own words for `${DB_PASSWORD:?set DB_PASSWORD}` unset.
+    f.control(
+        "config_fail",
+        "error while interpolating services.web.environment.TOKEN: required variable \
+         DB_PASSWORD is missing a value: set DB_PASSWORD\n",
+    );
+    let op = deploy_revision(&f, "app", "d1", rev, true).await;
+    assert_failed(&op, "invalid_request", OperationPhase::Validating);
+    let why = op.failure_message.clone().unwrap_or_default();
+    assert!(why.contains("needs the variable DB_PASSWORD"), "{why}");
+    assert!(!why.contains("services.web.environment"), "{why}");
+    assert!(!why.contains("set DB_PASSWORD"), "{why}");
+    // With no entry, Compose keeps its default: no env file.
+    let config = &compose_calls(&f, "config")[0];
+    assert!(!config.contains("[--env-file]"), "{config}");
+    assert_eq!((f.count("build"), f.count("up")), (0, 0));
+    let env = environment(&f, "app").await;
+    assert!(f.store().list_deployments(env.id).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_interpolated_into_a_build_is_rejected() {
+    let f = fixture().await;
+    let source = "\
+services:
+  web:
+    build:
+      context: .
+      args:
+        TOKEN: ${DB_PASSWORD}
+";
+    let files = [("compose.yaml", source), ("Dockerfile", "FROM scratch\n")];
+    let rev = upload(&f, "app", &files).await;
+    set_entry(&f, "secrets", "DB_PASSWORD", SECRET, true, "s1").await;
+    let model = json!({ "name": "x", "services": { "web": {
+        "build": { "context": "@SNAP@", "dockerfile": "Dockerfile",
+                   "args": { "TOKEN": SECRET } },
+    }}});
+    f.config(rev, &model).await;
+    let op = deploy_revision(&f, "app", "d1", rev, true).await;
+    assert_failed(&op, "compose_rejected", OperationPhase::Validating);
+    let why = op.failure_message.clone().unwrap_or_default();
+    assert!(why.contains("services.web.build"), "{why}");
+    assert!(why.contains("secret DB_PASSWORD"), "{why}");
+    assert!(!why.contains(SECRET), "{why}");
+    assert_eq!((f.count("build"), f.count("up")), (0, 0));
+    let scratch = f.state.join("interpolation");
+    assert_eq!(fs::read_dir(scratch).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_interpolated_into_an_image_reference_is_rejected() {
+    let f = fixture().await;
+    let source = "\
+services:
+  web:
+    build: .
+    image: app:${DB_PASSWORD}
+";
+    let files = [("compose.yaml", source), ("Dockerfile", "FROM scratch\n")];
+    let rev = upload(&f, "app", &files).await;
+    set_entry(&f, "secrets", "DB_PASSWORD", SECRET, true, "s1").await;
+    let model = json!({ "name": "x", "services": { "web": {
+        "build": { "context": "@SNAP@", "dockerfile": "Dockerfile" },
+        "image": format!("app:{SECRET}"),
+    }}});
+    f.config(rev, &model).await;
+    let op = deploy_revision(&f, "app", "d1", rev, true).await;
+    assert_failed(&op, "compose_rejected", OperationPhase::Validating);
+    let why = op.failure_message.clone().unwrap_or_default();
+    assert!(why.contains("services.web.image"), "{why}");
+    assert!(why.contains("secret DB_PASSWORD"), "{why}");
+    assert!(!why.contains(SECRET), "{why}");
+    assert_eq!((f.count("build"), f.count("up")), (0, 0));
+    for line in f.invocations() {
+        assert!(!line.contains(SECRET), "{line}");
+    }
+    let env = environment(&f, "app").await;
+    assert!(f.store().list_deployments(env.id).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_interpolated_into_a_volume_is_rejected_and_saved_nowhere() {
+    let f = fixture().await;
+    let source = "\
+services:
+  web:
+    image: nginx
+    volumes:
+      - ./conf:/${DB_PASSWORD}
+";
+    let files = [("compose.yaml", source), ("conf/a", "a\n")];
+    let rev = upload(&f, "app", &files).await;
+    set_entry(&f, "secrets", "DB_PASSWORD", SECRET, true, "s1").await;
+    let model = json!({ "name": "x", "services": { "web": {
+        "image": "nginx",
+        "volumes": [{ "type": "bind", "source": "@SNAP@/conf",
+                      "target": format!("/{SECRET}"), "bind": {} }],
+    }}});
+    f.config(rev, &model).await;
+    let op = deploy_revision(&f, "app", "d1", rev, true).await;
+    assert_failed(&op, "compose_rejected", OperationPhase::Validating);
+    let why = op.failure_message.clone().unwrap_or_default();
+    assert!(why.contains("services.web.volumes"), "{why}");
+    assert!(why.contains("secret DB_PASSWORD"), "{why}");
+    assert!(!why.contains(SECRET), "{why}");
+    assert_eq!(f.count("up"), 0);
+    let mut saved = Vec::new();
+    files_under(&f.state, &mut saved);
+    for path in saved {
+        let text = String::from_utf8_lossy(&fs::read(&path).unwrap_or_default()).into_owned();
+        if path
+            .extension()
+            .is_some_and(|e| e == "yaml" || e == "yml" || e == "json")
+        {
+            assert!(!text.contains(SECRET), "{}", path.display());
+        }
+    }
+    let env = environment(&f, "app").await;
+    assert!(f.store().list_deployments(env.id).await.unwrap().is_empty());
 }

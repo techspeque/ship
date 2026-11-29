@@ -9,8 +9,20 @@ use ship_net::{TailnetAddress, TailscaleCli};
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
+    let source = dir.join(format!("{name}.src"));
+    std::fs::write(&source, format!("#!/bin/sh\n{body}\n")).unwrap();
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    // Copied by a child, so this process never holds the executed file open
+    // for writing. Otherwise another test spawning a child at that moment
+    // hands it a copy of the write fd until its exec, and running the
+    // script in that window fails with "Text file busy" (ETXTBSY).
+    let status = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "cp {status}");
+    // chmod changes metadata only; it opens nothing for writing.
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
 }

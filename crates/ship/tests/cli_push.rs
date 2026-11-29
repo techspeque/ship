@@ -455,6 +455,129 @@ fn dry_run_sends_nothing_and_lists_the_sensitive_files() {
     assert!(!h.fake("log").exists(), "docker was run");
 }
 
+/// The one snapshot the daemon promoted.
+fn only_snapshot(h: &Harness) -> PathBuf {
+    let dirs: Vec<PathBuf> = fs::read_dir(h.path().join("state").join("snapshots"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(dirs.len(), 1, "{dirs:?}");
+    dirs.into_iter().next().unwrap()
+}
+
+/// A file and a directory excluded by default arrive on the daemon when
+/// named with `--include`; an unnamed one does not, and `-o json` stdout
+/// still matches the fixture.
+#[test]
+fn named_excluded_paths_are_sent_and_unnamed_ones_are_not() {
+    let h = Harness::new();
+    let root = h.tree(
+        "app",
+        &[
+            ("Dockerfile", "FROM scratch\n"),
+            (".npmrc", "save-exact=true\n"),
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (".git/refs/heads/main", "0000\n"),
+            (".env", "TOKEN=x\n"),
+            ("id_rsa", "-----BEGIN OPENSSH PRIVATE KEY-----\n"),
+        ],
+    );
+    let r = root.to_str().unwrap();
+    let out = h.run(&[
+        "push",
+        r,
+        "--include",
+        ".npmrc",
+        "--include",
+        "./.git/",
+        "-o",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "{}", show(&out));
+    assert_matches_fixture(&json_lines(&out), SUCCEEDED_FIXTURE);
+    assert!(
+        stderr(&out).contains("Included by name: .git, .npmrc"),
+        "{}",
+        show(&out)
+    );
+
+    let snap = only_snapshot(&h);
+    assert_eq!(
+        fs::read_to_string(snap.join(".npmrc")).unwrap(),
+        "save-exact=true\n"
+    );
+    assert_eq!(
+        fs::read_to_string(snap.join(".git/refs/heads/main")).unwrap(),
+        "0000\n"
+    );
+    assert!(snap.join(".git/HEAD").is_file());
+    assert!(!snap.join(".env").exists(), "an unnamed .env was sent");
+    assert!(!snap.join("id_rsa").exists(), "an unnamed key was sent");
+
+    // As text, the names follow the `Pushing` line.
+    let out = h.run(&["push", r, "--include", ".npmrc"]);
+    assert_eq!(code(&out), 0, "{}", show(&out));
+    assert!(
+        stdout(&out).contains("\nIncluded by name: .npmrc\n"),
+        "{}",
+        show(&out)
+    );
+}
+
+#[test]
+fn dry_run_lists_the_named_paths_apart_from_the_excluded() {
+    let h = Harness::new();
+    h.target("local", Some(&h.path().join("nothing.sock")));
+    let root = h.tree(
+        "app",
+        &[
+            ("Dockerfile", "FROM scratch\n"),
+            (".npmrc", "save-exact=true\n"),
+            (".env", "TOKEN=x\n"),
+        ],
+    );
+    let r = root.to_str().unwrap();
+    let out = h.run(&["push", r, "--dry-run", "--include", ".npmrc"]);
+    assert_eq!(code(&out), 0, "{}", show(&out));
+    let text = stdout(&out);
+    assert!(text.contains("  Included by name:\n    .npmrc\n"), "{text}");
+    assert!(!text.contains(".npmrc  ("), "{text}");
+    assert!(text.contains("    .env  ("), "{text}");
+
+    let out = h.run(&["push", r, "--dry-run", "--include", ".npmrc", "-o", "json"]);
+    assert_eq!(code(&out), 0, "{}", show(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["included"], json!([".npmrc"]), "{report}");
+    let excluded: Vec<&str> = report["excluded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(excluded, [".env"], "{report}");
+}
+
+/// A name outside the tree or not in it fails before anything is sent.
+#[test]
+fn a_bad_include_exits_1_and_sends_nothing() {
+    let h = Harness::new();
+    let root = h.tree("app", DOCKERFILE);
+    let r = root.to_str().unwrap();
+    for name in ["missing", "../x", "/etc/passwd"] {
+        let out = h.run(&["push", r, "--include", name]);
+        assert_eq!(code(&out), 1, "{name}\n{}", show(&out));
+        let out = h.run(&["push", r, "--include", name, "-o", "json"]);
+        assert_eq!(code(&out), 1, "{name}\n{}", show(&out));
+        let lines = json_lines(&out);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["type"], "result");
+    }
+    assert!(!h.fake("log").exists(), "docker was run");
+    let snapshots = h.path().join("state").join("snapshots");
+    let stored = fs::read_dir(&snapshots).is_ok_and(|mut d| d.next().is_some());
+    assert!(!stored, "a snapshot was stored");
+}
+
 #[test]
 fn detach_returns_the_operation_before_the_build_ends() {
     let h = Harness::new();

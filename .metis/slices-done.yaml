@@ -491,3 +491,129 @@ slices:
       review_cycles: 0
       notes: 'CI on the release pull request (commit 264a15b), jobs ''cargo test (linux amd64 musl)'' and ''make verify (linux amd64)'', both fail the same way, every run: a_missing_socket_is_unreachable at crates/ship-docker/tests/fake_compose.rs:344 (the test fix-0007 added, which uses the real docker CLI when installed, with DOCKER_HOST pointing at a socket that does not exist). The error it gets is Failed { command: "ps", status: exit 1, detail: "failed to connect to the docker API at unix:///nonexistent/ship-test/docker.sock; check if the path is correct and if the daemon is running: dial unix /nonexistent/ship-test/docker.sock: connect: no such file or directory" } where Unreachable is required. The runner''s docker CLI words the error differently from the older ''Cannot connect to the Docker daemon at …'', and the adapter classifies by the older wording. This is a product defect, not a test defect: on a host with that CLI, a stopped or missing Engine would show as a failed command and not as unreachable/unknown, against ADR-0006 and the Phase 0 gate behaviour. It passes on the laptop (Docker Desktop CLI 28.1.1). Fix the classification so both wordings, for the docker CLI and for docker compose, read as unreachable; prefer a classification that does not hang on one exact sentence (the connection-failure shapes: ''Cannot connect to the Docker daemon'', ''failed to connect to the docker API'', ''dial unix … connect: no such file or directory / connection refused / permission denied'' as the docs and the CLI source show), and keep a permission-denied socket distinguishable if the code already distinguishes it. Add unit tests with both real message texts as fixtures (the new one is quoted above verbatim). Check the earlier flaky test failing_engine_is_unreachable (crates/ship-docker/tests/fake_docker.rs) against the same cause. Say in the report which Docker CLI versions'' wording is covered; the gate hosts run Engine 29.10.1.'
       created: "2026-11-28"
+    - id: fix-0010
+      title: 'A flaky status test: an inspect call is recorded when only listings are expected'
+      type: fix
+      priority: p1
+      risk: low
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.11: Status, deployments and logs'
+      coded: true
+      reviewed: true
+      review_cycles: 0
+      notes: 'CI on commit 91cc346 ran twice (push and pull_request). The push run passed; the pull_request run failed ''cargo test (linux amd64 musl)'' on docker_unreachable_makes_every_service_unknown_and_changes_nothing at crates/ship-daemon/tests/status.rs:548: ''only the listing ran: [container][inspect][--][aaaa…][bbbb…]''. A re-run of the same job passed, so it is a race. The test asserts that every recorded fake-docker invocation is a ps listing, but an inspect from an observation that started before the fake was switched to unreachable can still be recorded. Decide which it is and say so with evidence: a test that reads invocations from before its own window (fix the test: clear or mark the invocation log at the point the Engine is made unreachable, without weakening the claim that nothing is changed once Docker is unreachable), or a product path that inspects containers after the Engine is known unreachable (then fix the product). No retries or sleeps as the fix. Run the test at least 50 times on Linux and say how.'
+      created: "2026-11-28"
+    - id: fix-0011
+      title: ship push cannot send a path that is excluded by default
+      type: fix
+      priority: p1
+      risk: medium
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.9: `ship push`'
+      coded: true
+      reviewed: true
+      review_cycles: 1
+      notes: 'Gate finding G-1 (.metis/briefs/phase-1-gate.md, run 1). ADR-0005 rule 2 and ws-1.4 say a default-excluded path is included only when the operator names it, but crates/ship/src/push.rs:138 calls scan(&root, &Options::default()), Options.include (crates/ship-source/src/scan.rs:54) is never set, and ship push has no flag for it. Effect at the gate: the real Compose project needs its .npmrc (no credential in it) and its .git build context, neither can be sent, so it does not build. Give ship push a way for the operator to name excluded paths to send, per ADR-0005; the paths named are shown in the push output; nothing excluded is sent unless named. Decide in the brief whether the naming is per push only or also remembered per project, and say why. Tests: a named excluded file and a named excluded directory arrive on the daemon; an unnamed one does not; -o json output keeps matching its fixtures or the fixture change is deliberate and recorded in docs/contracts/cli-json.md.'
+      created: "2026-11-28"
+    - id: fix-0012
+      title: Compose interpolation gets no variables from Ship config values and secrets
+      type: fix
+      priority: p1
+      risk: high
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.8: Compose import under the trust profile'
+      coded: true
+      reviewed: true
+      review_cycles: 1
+      notes: 'Gate finding G-2 (.metis/briefs/phase-1-gate.md, run 1). ADR-0009 rule 5 says config values and secrets are passed to Compose, but compose config (crates/ship-daemon/src/compose_import.rs:138) and up run with no variables from them; they reach only per-service env files (crates/ship-daemon/src/config.rs:514). A Compose file that interpolates ${DB_PASSWORD:?...} fails invalid_request in validating, so the real Compose project cannot deploy unedited. Decided by the Human on 2026-11-28: fix it now, so that a project''s config values and secrets feed Compose interpolation for config and up. ADR-0008 rule 7 treats interpolated output as sensitive: the interpolated file and any compose output that could carry a secret must not reach logs, events, API responses, error messages or process argument lists; pass the variables by environment or a 0600 file the daemon owns, never argv. Tests with a planted secret: a file using ${VAR:?msg} deploys once the secret is set; a missing variable fails with a message naming the variable and not any value; the planted value is in no operation log, event, API response or argv. If this contradicts an ADR as written, stop and ask.'
+      created: "2026-11-28"
+    - id: fix-0015
+      title: ship restart PROJECT ignores the dependency order of its services
+      type: fix
+      priority: p1
+      risk: medium
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.12: Lifecycle commands'
+      coded: true
+      reviewed: true
+      review_cycles: 1
+      notes: 'Gate finding G-3, first half (.metis/briefs/phase-1-gate.md, run 1 continued). A Compose project of an app and a database, the app with depends_on: condition: service_healthy on the database: ship restart PROJECT restarts both services at the same moment, the app start-up hook is refused by the database, the app stays up and unhealthy. ship restart PROJECT/SERVICE on the app alone puts it right. The Human asked on 2026-11-28 for this to be fixed in Phase 1. Wanted: ship restart PROJECT (and start, where the same applies) brings services up in the dependency order of the Compose file and honours its health conditions, as compose up does; a single-service restart is unchanged; a project with no dependencies behaves as now. Say in the brief how the order is obtained (Compose itself, or the parsed file) and what happens when a dependency never becomes healthy (the operation fails with a stable code naming the service; nothing is left half-restarted without saying so). Tests against a real Docker Engine with a dependent that fails if started before its dependency is healthy.'
+      created: "2026-11-28"
+    - id: feat-0004
+      title: After a host reboot a project with service dependencies serves again without a person
+      type: feat
+      priority: p1
+      risk: high
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.14: Recovery and invariants'
+      coded: true
+      reviewed: true
+      review_cycles: 1
+      notes: 'Gate finding G-3, second half (.metis/briefs/phase-1-gate.md, run 1 continued). After a host reboot Docker starts every container of a project at once, whatever depends_on says; an app whose start-up needs its database came up unhealthy and stayed so until a person restarted it. Decided by the Human on 2026-11-28: Ship repairs this, in Phase 1. It contradicts ADR-0006 rule 11 as written (the daemon takes no Docker action when it starts): amend the ADR in this slice, stating the one exception narrowly, and list the ADR file in owned_paths. Wanted outcome: after a reboot, a project whose services have dependencies is serving again with no person involved. Limits to keep unless the brief argues otherwise: only containers Ship created; only a restart of services of the release already serving, in dependency order (use the mechanism of the restart-order fix slice), never a new release, never a build, never anything while an operation is interrupted or Docker is unreachable; bounded attempts, then it stops and ship status says what it tried; it is recorded as an operation in the history with a cause that says the daemon did it; an operator can turn it off. Say how the daemon tells a boot from an ordinary daemon restart, or why it need not. Tests: a real Docker Engine restart with a dependent that fails when started first; nothing is done for a healthy project; nothing is done to containers Ship did not create.'
+      created: "2026-11-28"
+    - id: fix-0013
+      title: A push with no change recreates every container, databases included
+      type: fix
+      priority: p2
+      risk: high
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.7: Dockerfile deployment'
+      coded: true
+      reviewed: true
+      review_cycles: 1
+      notes: 'Gate advisory A-1 (.metis/briefs/phase-1-gate.md, run 1): a push with no source change records a new release and recreates every container; the stand-in MySQL restarted on a no-change push. It follows from the per-release image tag and Compose file accepted in ws-1.7 and ws-1.8. The Human asked on 2026-11-28 for this to be fixed in Phase 1. Wanted outcome (the session''s reading, not the Human''s wording): a service whose image content and effective configuration are unchanged is not recreated by a push or redeploy; services that did change are. A release may still be recorded. How (stable tag by image id, digest comparison, per-service config hash, or another way) is for the brief; say what the choice does to rollback and history. If the fix needs an accepted ADR changed, stop and ask. Tests against a real Docker Engine: a no-change push of a two-service Compose project leaves both container ids and start times unchanged; changing one service recreates only that one; the Dockerfile path likewise.'
+      created: "2026-11-28"
+    - id: feat-0002
+      title: A one-off command in a project service, for migrations
+      type: feat
+      priority: p2
+      risk: medium
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.12: Lifecycle commands'
+      coded: true
+      reviewed: true
+      review_cycles: 1
+      notes: 'Gate advisory A-3 (.metis/briefs/phase-1-gate.md, run 1): Phase 1 has no Ship command for a one-off command such as a migration; the Dockerfile project needed docker exec once on the host. The Human asked on 2026-11-28 for this to be taken into Phase 1. Add a command that runs one command in a running service of a project, through the daemon, over every transport, non-interactive (no TTY), with the command output streamed and its exit code returned; name, exact shape, exit codes and -o json form are for the brief and must fit docs/contracts/cli-json.md (a new fixture written first). It is an operation like the others: recorded, visible in history, and only for members of the ship group. No secret value in its record. Out of scope: interactive shells, running in a new container.'
+      created: "2026-11-28"
+    - id: fix-0014
+      title: 'GPU confirm item shows count -1 for count: all'
+      type: fix
+      priority: p3
+      risk: low
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.8: Compose import under the trust profile'
+      coded: true
+      reviewed: true
+      review_cycles: 0
+      notes: 'Gate advisory A-2 (.metis/briefs/phase-1-gate.md, run 1): a GPU reservation with count: all is shown as count -1 in the confirm item of ship push. Show it as all, in text and in -o json if the item is there; a numeric count is unchanged. Test both.'
+      created: "2026-11-28"
+    - id: feat-0003
+      title: Every client command takes --to, not only push
+      type: feat
+      priority: p3
+      risk: low
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.11: Status, deployments and logs'
+      coded: true
+      reviewed: true
+      review_cycles: 2
+      notes: 'Gate advisory A-4 (.metis/briefs/phase-1-gate.md, run 1): only ship push takes --to; reading another target needs ship target use or a second config. The Human asked on 2026-11-28 for this to be taken into Phase 1. Give --to TARGET to every client command that talks to a daemon (projects, status, deployments, logs, host, the lifecycle and config/secrets commands, open), with the same meaning and errors as on push; the current target is unchanged by it. Tests per command family.'
+      created: "2026-11-28"

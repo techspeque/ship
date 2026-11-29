@@ -14,10 +14,11 @@ API may change at any time.
 |---|---|---|---|
 | `ship host -o json` | one object | `host.json` | Phase 0 |
 | `ship projects -o json` | one object | `projects-empty.json`, `projects.json` | Phase 0; `environments` since Phase 1 |
-| `ship status PROJECT -o json` | one object | `status.json`, `status-never-deployed.json`, `status-interrupted.json` | Phase 1 |
+| `ship status PROJECT -o json` | one object | `status.json`, `status-never-deployed.json`, `status-interrupted.json`, `status-recovery-failed.json` | Phase 1 |
 | `ship deployments PROJECT -o json` | one object, newest first | `deployments.json` | Phase 1 |
 | `ship logs PROJECT[/SERVICE] -o json` | one object per line | `logs.jsonl` | Phase 1 |
 | `ship push --wait -o json` | one object per line, the last with `"type": "result"` | `push-wait-succeeded.jsonl`, `push-wait-failed.jsonl` | Phase 1 |
+| `ship exec PROJECT[/SERVICE] -o json -- COMMAND…` | one object per line, the last with `"type": "result"` | `exec-succeeded.jsonl`, `exec-failed.jsonl` | Phase 1 (feat-0002) |
 
 The four Phase 1 fixtures were written before the code, on 2026-11-27, to
 fix the shapes Gaia's adapter is planned against. The Phase 1 slices make
@@ -68,6 +69,21 @@ in `building` or `preparing` changed nothing in Docker: the previous
 release still serves, it shows as `interrupted` in `ship deployments`,
 and `interruption` stays `null`.
 
+On 2026-11-29 (feat-0004) `status.json` gained `recovery`, on purpose,
+with the new fixture `status-recovery-failed.json`. It is `null` unless
+the daemon's own restart after a boot gave up and no operation on the
+environment has ended since. When the daemon starts and finds a service
+that Docker started (at a host boot or an Engine restart, with no daemon
+watching) before the service it depends on was ready, and that is failing
+now, it restarts that service in dependency order on the release serving,
+as one operation of kind `recover` (ADR-0006 rule 11). It tries a bounded
+number of times; if the service still fails, `recovery` names that
+operation (`operation_id`), what it tried and found (`message`, the
+operation's failure message) and `command`, `ship restart PROJECT`
+(`--env E` outside `development`), to run once the cause is fixed. A
+`recover` that worked leaves `recovery` `null`; its operation and an
+audit event by `daemon` record it.
+
 The address `192.0.2.10` in the fixtures is a documentation example
 (RFC 5737) standing for the host's configured publish address
 (`publish.address`): the tailnet address under `auto` when the host is on
@@ -93,6 +109,12 @@ Progress lines have `"type": "event"` and an increasing `sequence`. Exactly
 one `"type": "result"` line follows, and it is the last line on stdout. With
 `-o text` the same information is printed for people and the exit codes are
 the same.
+
+`--include PATH`, repeatable, sends a path that is excluded by default or
+ignored (ADR-0005 rule 2), for that push only. The names are printed to
+stderr as `ship push: Included by name: …` under `-o json`, and stdout keeps
+the shape above. A name that is outside the tree or not in it fails with
+exit 1 before anything is sent.
 
 ### Exit codes
 
@@ -141,3 +163,46 @@ and no `--confirm`, nothing sent; 90, 92, 93 and 94 as for `ship push`.
   container stopped; a Compose file that asks for `restart: always` is
   started again by Docker itself at boot, and `ship status` then shows it
   running under desired `stopped`.
+- Docker starts every container at a boot at once, whatever `depends_on`
+  says. When the daemon starts after that, a service that came up failing
+  because its dependency was not ready yet is restarted in dependency
+  order (a `recover` operation, above). `ship settings set
+  recovery.restart off [--project P]` turns that off; `on` is the default.
+
+## `ship exec`
+
+`ship exec PROJECT[/SERVICE] [--env E] -- COMMAND [ARG...]` runs one
+command in a running container of a service (feat-0002, 2026-11-29), for a
+migration say. `PROJECT` alone is the only service of a project that has
+one. The words after `--` are the command's, passed to it as they are:
+never to Docker, never through a shell. There is no TTY and no stdin, and
+the container's own user, environment and working directory are used. It
+never starts a new container.
+
+It is an operation of kind `exec` on the environment's lock: it waits for an
+operation in flight on the environment, and a deployment waits for it. It is
+recorded as the operation, its events and log, and one audit event (action
+`exec`, the service, the command redacted); it is not a deployment, so
+`ship deployments` and `ship status` do not show it. Refused, running
+nothing: a removed or stopped environment, a service stopped on purpose or
+with no running container. The command may run up to the host's build
+timeout; past it Ship stops waiting and fails `command_failed`, and the
+process may still run in the container.
+
+With `-o text` the command's output is printed on stdout as it comes, its
+stdout and stderr merged in the order received; Ship's own lines (what it
+runs where, a failure, the operation id) go to stderr. With `-o json`,
+`"type": "event"` lines (the operation's events, the terminal one left out)
+and exactly one last `"type": "result"` line: `operation_id`, `status`,
+`failure`, `project {id, slug}`, `environment {id, name}`, `service {id,
+name}` and `exit_code`, the command's exit code, `null` when it did not run
+to an exit. Before the daemon answered, the ids are `null` and `failure.code`
+is the exit code's name, as for `ship push`.
+
+Exit status: **the command's own exit code** when it ran to an exit (0 to
+255), so a script can use `ship exec` as it would the command. When it did
+not: 1 refused or failed before it ran (also an unknown project or service,
+or several services and no `/SERVICE`) or ran past the timeout; 2 usage
+(no `--`, no command); 90, 91, 92, 93, 94 and 99 as for `ship push`. A
+command may itself exit 1 or 90 to 99; `exit_code` in `-o json` tells the
+two apart.

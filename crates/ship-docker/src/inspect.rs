@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use ship_core::{ContainerState, HealthCheck, Observation};
+use ship_core::{ContainerState, HealthCheck, Observation, Timestamp};
 
 use crate::argv::{container_ids, container_inspect};
 use crate::error::DockerError;
-use crate::labels::{COMPOSE_SERVICE_LABEL, Selector, ShipLabels};
+use crate::labels::{COMPOSE_DEPENDS_ON_LABEL, COMPOSE_SERVICE_LABEL, Selector, ShipLabels};
 use crate::runner::Runner;
 
 /// One of Ship's containers as Docker reports it now.
@@ -27,6 +27,9 @@ pub struct ContainerObservation {
     pub observation: Observation,
     /// How many times Docker has restarted it under its restart policy.
     pub restart_count: u64,
+    /// When its process last started (`State.StartedAt`, to the
+    /// millisecond); `None` when it never started or Docker gave no time.
+    pub started_at: Option<Timestamp>,
 }
 
 /// The containers carrying Ship's labels for `selector`: listed by label
@@ -36,6 +39,87 @@ pub async fn containers(
     runner: &Runner,
     selector: &Selector,
 ) -> Result<Vec<ContainerObservation>, DockerError> {
+    match selected_inspect(runner, selector).await? {
+        Some(json) => parse_inspect(&json, selector),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// One entry of a Compose service's `depends_on`, as Compose recorded it on
+/// the service's containers ([`COMPOSE_DEPENDS_ON_LABEL`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    /// The Compose service depended on.
+    pub service: String,
+    /// `service_started`, `service_healthy` or
+    /// `service_completed_successfully`; `service_started` when the label
+    /// names none, as Compose itself reads it.
+    pub condition: String,
+}
+
+/// The `depends_on` of each Compose service among the containers carrying
+/// Ship's labels for `selector`, by service name. A service whose
+/// containers record no dependency maps to an empty list.
+pub async fn dependencies(
+    runner: &Runner,
+    selector: &Selector,
+) -> Result<BTreeMap<String, Vec<Dependency>>, DockerError> {
+    match selected_inspect(runner, selector).await? {
+        Some(json) => parse_dependencies(&json, selector),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+/// Parses `container inspect` output into [`dependencies`]' map, keeping
+/// only containers [`parse_inspect`] would keep.
+pub fn parse_dependencies(
+    json: &[u8],
+    selector: &Selector,
+) -> Result<BTreeMap<String, Vec<Dependency>>, DockerError> {
+    let items: Vec<Value> = serde_json::from_slice(json)
+        .map_err(|e| DockerError::Malformed(format!("container inspect: {e}")))?;
+    let mut out = BTreeMap::new();
+    for item in &items {
+        let raw = label_map(item.pointer("/Config/Labels"));
+        let ours =
+            ShipLabels::parse(&raw).is_some_and(|l| l.service.is_some() && selector.matches(&l));
+        let Some(service) = raw.get(COMPOSE_SERVICE_LABEL).filter(|_| ours) else {
+            continue;
+        };
+        let deps = raw
+            .get(COMPOSE_DEPENDS_ON_LABEL)
+            .map(|v| parse_depends_on(v))
+            .unwrap_or_default();
+        out.insert(service.clone(), deps);
+    }
+    Ok(out)
+}
+
+/// `db:service_healthy:false,cache:service_started:true` → its entries.
+fn parse_depends_on(label: &str) -> Vec<Dependency> {
+    label
+        .split(',')
+        .filter_map(|entry| {
+            let mut parts = entry.trim().split(':');
+            let service = parts.next().filter(|s| !s.is_empty())?;
+            let condition = parts
+                .next()
+                .filter(|c| !c.is_empty())
+                .unwrap_or("service_started");
+            Some(Dependency {
+                service: service.to_owned(),
+                condition: condition.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// `container inspect` of every container `selector` lists, or `None`
+/// when it lists none.
+async fn selected_inspect(
+    runner: &Runner,
+    selector: &Selector,
+) -> Result<Option<Vec<u8>>, DockerError> {
     let argv = container_ids(selector)?;
     let out = runner
         .run(argv.args())
@@ -50,10 +134,11 @@ pub async fn containers(
     }
     let ids = parse_ids(&out.stdout_text())?;
     if ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    let json = inspect_json(runner, &container_inspect(&ids)?).await?;
-    parse_inspect(&json, selector)
+    inspect_json(runner, &container_inspect(&ids)?)
+        .await
+        .map(Some)
 }
 
 /// Runs an `inspect` argv. A container removed between listing and
@@ -194,6 +279,10 @@ fn parse_container(
         .get("RestartCount")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let started_at = state
+        .get("StartedAt")
+        .and_then(Value::as_str)
+        .and_then(docker_time);
     Ok(ContainerObservation {
         id,
         name,
@@ -205,7 +294,21 @@ fn parse_container(
             oom_killed,
         },
         restart_count,
+        started_at,
     })
+}
+
+/// Docker's RFC 3339 UTC time (`2026-11-29T01:02:03.123456789Z`, any
+/// number of fraction digits) to the millisecond; `None` for anything else
+/// and for Docker's zero time (`0001-01-01T00:00:00Z`), before the epoch.
+fn docker_time(text: &str) -> Option<Timestamp> {
+    let body = text.strip_suffix('Z')?;
+    let (seconds, fraction) = body.split_once('.').unwrap_or((body, ""));
+    if seconds.len() != 19 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let millis: String = fraction.chars().chain("000".chars()).take(3).collect();
+    format!("{seconds}.{millis}Z").parse().ok()
 }
 
 #[cfg(test)]
@@ -326,6 +429,28 @@ mod tests {
         assert_eq!(got.name, "ship_env-web-1");
         assert_eq!(got.compose_service.as_deref(), Some("web"));
         assert_eq!(got.labels.service, Some(ids().2));
+        assert_eq!(got.started_at, None);
+    }
+
+    #[test]
+    fn start_time_is_read_to_the_millisecond() {
+        let at = |s: &str| Some(s.parse::<Timestamp>().unwrap());
+        let got = observe_one(json!({"Status": "running",
+            "StartedAt": "2026-11-29T01:02:03.123456789Z"}));
+        assert_eq!(got.started_at, at("2026-11-29T01:02:03.123Z"));
+        let got = observe_one(json!({"Status": "running", "StartedAt": "2026-11-29T01:02:03Z"}));
+        assert_eq!(got.started_at, at("2026-11-29T01:02:03.000Z"));
+        let got = observe_one(json!({"Status": "running", "StartedAt": "2026-11-29T01:02:03.5Z"}));
+        assert_eq!(got.started_at, at("2026-11-29T01:02:03.500Z"));
+        for never in [
+            "0001-01-01T00:00:00Z",
+            "",
+            "yesterday",
+            "2026-11-29T01:02:03+01:00",
+        ] {
+            let got = observe_one(json!({"Status": "created", "StartedAt": never}));
+            assert_eq!(got.started_at, None, "{never}");
+        }
     }
 
     #[test]
@@ -373,6 +498,62 @@ mod tests {
             Err(DockerError::Malformed(_))
         ));
         assert!(parse_inspect(b"[]", &sel).unwrap().is_empty());
+    }
+
+    #[test]
+    fn depends_on_is_read_from_compose_label() {
+        let (_, e, s, _) = ids();
+        let other_env = EnvironmentId::from_parts(5, 5).unwrap();
+        let with = |service: &str, env: EnvironmentId, deps: Option<&str>| {
+            let mut labels = labels_json(env, Some(s));
+            labels["com.docker.compose.service"] = json!(service);
+            if let Some(d) = deps {
+                labels["com.docker.compose.depends_on"] = json!(d);
+            }
+            container(json!({"Status": "running"}), labels)
+        };
+        let doc = json!([
+            with(
+                "app",
+                e,
+                Some("db:service_healthy:false,cache:service_started:true, init")
+            ),
+            with("db", e, Some("")),
+            with("cache", e, None),
+            with("other", other_env, Some("db:service_healthy:false")),
+            container(
+                json!({"Status": "running"}),
+                json!({"com.docker.compose.service": "foreign",
+                       "com.docker.compose.depends_on": "db"})
+            ),
+        ]);
+        let got =
+            parse_dependencies(doc.to_string().as_bytes(), &Selector::environment(e)).unwrap();
+        let dep = |service: &str, condition: &str| Dependency {
+            service: service.to_owned(),
+            condition: condition.to_owned(),
+        };
+        assert_eq!(
+            got,
+            BTreeMap::from([
+                (
+                    "app".to_owned(),
+                    vec![
+                        dep("db", "service_healthy"),
+                        dep("cache", "service_started"),
+                        dep("init", "service_started"),
+                    ]
+                ),
+                ("cache".to_owned(), vec![]),
+                ("db".to_owned(), vec![]),
+            ])
+        );
+        assert!(
+            parse_dependencies(b"[]", &Selector::environment(e))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_dependencies(b"nope", &Selector::environment(e)).is_err());
     }
 
     #[test]

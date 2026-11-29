@@ -1,12 +1,13 @@
 //! What Docker reports about an image Ship built: its id, the ports it
-//! declares with `EXPOSE` and the paths it declares with `VOLUME`.
+//! declares with `EXPOSE` and the paths it declares with `VOLUME`; and the
+//! tag Ship gives it by its content (fix-0013).
 
 use std::collections::BTreeMap;
 
 use serde_json::Value;
 use ship_core::deploy::ExposedPort;
 
-use crate::argv::image_inspect;
+use crate::argv::{image_inspect, image_tag, is_image_id};
 use crate::error::DockerError;
 use crate::inspect::{inspect_json, label_map};
 use crate::labels::ShipLabels;
@@ -17,6 +18,11 @@ use crate::runner::Runner;
 pub struct ImageInfo {
     /// The content-addressed id, `sha256:<hex>`.
     pub id: String,
+    /// What the image holds, as JSON text: its `Config`, `RootFS`, `Os`,
+    /// `Architecture` and `Variant`. Two builds of the same content agree
+    /// on it even where their ids differ, as the OCI index ids of the
+    /// containerd image store do from one build to the next (f-065).
+    pub content: String,
     /// `Config.ExposedPorts`, sorted; entries Ship cannot read (a range,
     /// `sctp`) are left out.
     pub exposed: Vec<ExposedPort>,
@@ -30,6 +36,24 @@ pub struct ImageInfo {
 pub async fn inspect_image(runner: &Runner, reference: &str) -> Result<ImageInfo, DockerError> {
     let json = inspect_json(runner, &image_inspect(reference)?).await?;
     parse_image(&json)
+}
+
+/// `image tag`: names the image `id` as `reference`.
+pub async fn tag_image(runner: &Runner, id: &str, reference: &str) -> Result<(), DockerError> {
+    let argv = image_tag(id, reference)?;
+    let out = runner
+        .run(argv.args())
+        .await
+        .map_err(DockerError::from_run)?;
+    if out.success() {
+        Ok(())
+    } else {
+        Err(DockerError::from_exit(
+            argv.command(),
+            out.status,
+            &out.stderr_text(),
+        ))
+    }
 }
 
 /// Parses `image inspect` output holding exactly one image.
@@ -60,19 +84,22 @@ pub fn parse_image(json: &[u8]) -> Result<ImageInfo, DockerError> {
     let mut volumes = keys("/Config/Volumes");
     volumes.sort();
     let raw: BTreeMap<String, String> = label_map(item.pointer("/Config/Labels"));
+    let field = |key: &str| item.get(key).cloned().unwrap_or(Value::Null);
+    let content = serde_json::json!({
+        "Architecture": field("Architecture"),
+        "Config": field("Config"),
+        "Os": field("Os"),
+        "RootFS": field("RootFS"),
+        "Variant": field("Variant"),
+    })
+    .to_string();
     Ok(ImageInfo {
         id,
+        content,
         exposed,
         volumes,
         labels: ShipLabels::parse(&raw),
     })
-}
-
-/// `sha256:` and 64 lowercase hex digits.
-fn is_image_id(id: &str) -> bool {
-    id.strip_prefix("sha256:")
-        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        && !id.bytes().any(|b| b.is_ascii_uppercase())
 }
 
 #[cfg(test)]
@@ -124,6 +151,31 @@ mod tests {
         assert_eq!(info.labels, None);
         let bare = json!([{ "Id": id() }]);
         assert!(parse_image(bare.to_string().as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn the_content_leaves_out_the_id_and_the_build_record() {
+        let layers = json!({ "Type": "layers", "Layers": [format!("sha256:{}", "cd".repeat(32))] });
+        let other_id = format!("sha256:{}", "ef".repeat(32));
+        let one = json!([{
+            "Id": id(), "Created": "2026-11-29T04:18:49Z", "Os": "linux",
+            "Config": { "Cmd": ["sh"] }, "RootFS": layers,
+            "Descriptor": { "digest": id() },
+        }]);
+        let two = json!([{
+            "Id": other_id, "Created": "2026-11-29T05:00:00Z", "Os": "linux",
+            "Config": { "Cmd": ["sh"] }, "RootFS": layers,
+            "Descriptor": { "digest": other_id },
+        }]);
+        let one = parse_image(one.to_string().as_bytes()).unwrap();
+        let two = parse_image(two.to_string().as_bytes()).unwrap();
+        assert_ne!(one.id, two.id);
+        assert_eq!(one.content, two.content);
+        let changed = json!([{
+            "Id": id(), "Os": "linux", "Config": { "Cmd": ["sh", "-c"] }, "RootFS": layers,
+        }]);
+        let changed = parse_image(changed.to_string().as_bytes()).unwrap();
+        assert_ne!(one.content, changed.content);
     }
 
     #[test]

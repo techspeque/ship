@@ -313,6 +313,12 @@ fn a_named_path_is_included() {
             ".aws/config"
         ]
     );
+    // The names as normalised, in byte order, for the push output.
+    assert_eq!(sel.included(), [".aws/config", ".env.production"]);
+    assert_eq!(
+        sel.report().included,
+        [".aws/config".to_string(), ".env.production".to_string()]
+    );
     // `.aws` is still reported: everything in it but the named file stays.
     assert_eq!(
         excluded(&sel),

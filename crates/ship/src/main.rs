@@ -4,7 +4,7 @@
 //! `ship projects`, `ship open`, `ship dial-stdio` and `ship service`.
 //! Phase 1: `ship push`, `ship settings`, `ship vars`, `ship secrets`,
 //! `ship status`, `ship deployments`, `ship logs`, and `ship start`,
-//! `stop`, `restart`, `redeploy` and `remove`.
+//! `stop`, `restart`, `redeploy` and `remove`, and `ship exec`.
 //! Exit codes: 0 success, 1
 //! failure, 2 usage error; `ship push` has the contract's codes
 //! ([`exit`]).
@@ -12,6 +12,7 @@
 mod client;
 mod commands;
 mod config;
+mod exec;
 mod exit;
 mod follow;
 mod lifecycle;
@@ -88,6 +89,10 @@ enum Command {
     /// Remove a project's containers and networks, keeping every named
     /// volume and the history; `ship push --recreate` brings it back.
     Remove(lifecycle::RemoveArgs),
+    /// Run one command in a running container of a project's service, for
+    /// a migration say: no TTY, no stdin, its output streamed and its exit
+    /// code returned.
+    Exec(exec::ExecArgs),
     /// Show or change the current target's daemon settings.
     #[command(subcommand)]
     Settings(settings::SettingsCommand),
@@ -250,6 +255,7 @@ fn main() -> ExitCode {
         Some(Command::Restart(args)) => lifecycle::restart(args),
         Some(Command::Redeploy(args)) => lifecycle::redeploy(args),
         Some(Command::Remove(args)) => lifecycle::remove(args),
+        Some(Command::Exec(args)) => exec::exec(args),
         Some(Command::Settings(command)) => settings::settings(command),
         Some(Command::Vars(command)) => vars::vars(command),
         Some(Command::Secrets(command)) => vars::secrets(command),

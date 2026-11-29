@@ -157,6 +157,12 @@ pub const LIFECYCLE_ACTIONS: &[&str] = &[
     REMOVE_KIND,
 ];
 
+/// The operation kind of a restart the daemon starts by itself, never
+/// through the API: after Docker started an environment's containers while
+/// no daemon was watching, a service that came up failing before its
+/// dependency was ready is restarted in dependency order (feat-0004).
+pub const RECOVER_KIND: &str = "recover";
+
 /// Whether `action` applies to the whole environment only: a release and a
 /// Compose project cover every service, so `redeploy` and `remove` take no
 /// service.
@@ -169,6 +175,83 @@ pub fn is_environment_only(action: &str) -> bool {
 /// its operation. Needs an idempotency key; takes no body.
 pub fn lifecycle_path(project: &Slug, action: &str) -> String {
     format!("{PROJECTS_PATH}/{}/{action}", project.as_str())
+}
+
+// ---- exec (feat-0002) ----
+
+/// `ship exec`: one command run in a running container of a service.
+pub const EXEC_KIND: &str = "exec";
+/// Most words a command of [`ExecRequest`] may have.
+pub const MAX_EXEC_WORDS: usize = 256;
+/// Most bytes the words of an [`ExecRequest`] may hold together.
+pub const MAX_EXEC_BYTES: usize = 64 * 1024;
+
+/// `POST` (with [`config_query`] naming `env` and `service`) an
+/// [`ExecRequest`]: run one command in a running container of the service,
+/// answered `202` with its `exec` operation. Needs an idempotency key.
+/// With no `service`, the environment's only service.
+pub fn exec_path(project: &Slug) -> String {
+    format!("{PROJECTS_PATH}/{}/exec", project.as_str())
+}
+
+/// The command `ship exec` runs: the program and its arguments, passed to
+/// it as they are, never to Docker and never through a shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecRequest {
+    pub command: Vec<String>,
+}
+
+/// Why `command` cannot be run, or `None`: no words, an empty program, a
+/// NUL in a word, more than [`MAX_EXEC_WORDS`] words or [`MAX_EXEC_BYTES`]
+/// bytes.
+pub fn check_exec_command(command: &[String]) -> Option<String> {
+    let Some(program) = command.first() else {
+        return Some("the command has no words".to_owned());
+    };
+    if program.is_empty() {
+        return Some("the command's program is empty".to_owned());
+    }
+    if command.iter().any(|w| w.contains('\0')) {
+        return Some("a word of the command holds a NUL".to_owned());
+    }
+    if command.len() > MAX_EXEC_WORDS {
+        return Some(format!(
+            "the command has {} words, more than {MAX_EXEC_WORDS}",
+            command.len()
+        ));
+    }
+    let bytes: usize = command.iter().map(String::len).sum();
+    if bytes > MAX_EXEC_BYTES {
+        return Some(format!(
+            "the command holds {bytes} bytes, more than {MAX_EXEC_BYTES}"
+        ));
+    }
+    None
+}
+
+/// `GET`: the [`ExecView`] of an `exec` operation; `404` when the
+/// operation ran no command.
+pub fn operation_exec_path(id: OperationId) -> String {
+    format!("{OPERATIONS_PATH}/{id}/exec")
+}
+
+/// What an `exec` operation ran in, and how the command ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecView {
+    pub operation_id: OperationId,
+    pub project: ProjectRef,
+    pub environment: NamedRef<EnvironmentId>,
+    pub service: NamedRef<ServiceId>,
+    /// The command's exit code; `null` until it exited, and when it never
+    /// ran to an exit (refused, killed at the timeout, interrupted).
+    pub exit_code: Option<i32>,
+}
+
+/// An object by id and name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedRef<I> {
+    pub id: I,
+    pub name: String,
 }
 
 /// `POST`: `ship push`. The body is a snapshot exactly as for
@@ -354,6 +437,11 @@ pub const PUBLISH_ADDRESS_KEY: &str = "publish.address";
 /// accepted by policy (`accept`), for the host or one project
 /// ([`crate::trust::ConfirmPolicy`]).
 pub const COMPOSE_CONFIRM_KEY: &str = "compose.confirm";
+/// Whether the daemon, when it starts, restarts in dependency order a
+/// service Docker started too early while no daemon was watching (`on`,
+/// the default) or leaves it as it is (`off`), for the host or one project
+/// (feat-0004, ADR-0006 rule 11).
+pub const RECOVERY_RESTART_KEY: &str = "recovery.restart";
 
 /// `GET` and `POST` path of the setting `key`.
 pub fn setting_path(key: &str) -> String {
@@ -361,7 +449,7 @@ pub fn setting_path(key: &str) -> String {
 }
 
 /// `GET` and `POST` path of the project-scoped setting `key`
-/// ([`COMPOSE_CONFIRM_KEY`] only). `GET` gives the value in effect for the
+/// ([`COMPOSE_CONFIRM_KEY`] and [`RECOVERY_RESTART_KEY`]). `GET` gives the value in effect for the
 /// project: its own, else the host's, else the default.
 pub fn project_setting_path(project: &Slug, key: &str) -> String {
     format!("{PROJECTS_PATH}/{}/settings/{key}", project.as_str())
@@ -842,7 +930,23 @@ pub struct StatusView {
     /// A deployment interrupted part-way, if one is the latest word on
     /// what Docker runs; `None` otherwise.
     pub interruption: Option<InterruptionView>,
+    /// The daemon's own restart after a boot, when it gave up and nothing
+    /// has ended on the environment since; `None` otherwise.
+    pub recovery: Option<RecoveryView>,
     pub services: Vec<ServiceStatusView>,
+}
+
+/// A `recover` operation ([`RECOVER_KIND`]) that failed: after Docker
+/// started the environment's containers while no daemon was watching, the
+/// daemon restarted the services that came up failing, in dependency
+/// order, a bounded number of times, and gave up (feat-0004).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryView {
+    pub operation_id: OperationId,
+    /// What it tried and what it found: its operation's failure message.
+    pub message: String,
+    /// The command to run once the cause is fixed: `ship restart PROJECT`.
+    pub command: String,
 }
 
 /// Why a deployment did not succeed: its operation's failure.
@@ -1442,5 +1546,23 @@ mod tests {
         let back: SetSecretRequest =
             serde_json::from_value(json!({ "name": "TOKEN", "value": "v" })).unwrap();
         assert_eq!((back.env, back.service), (None, None));
+    }
+
+    #[test]
+    fn exec_commands_are_checked() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(check_exec_command(&words(&["./migrate", "--up", ""])), None);
+        assert!(check_exec_command(&[]).is_some());
+        assert!(check_exec_command(&words(&["", "x"])).is_some());
+        assert!(check_exec_command(&words(&["a\0b"])).is_some());
+        assert!(check_exec_command(&vec!["x".to_owned(); MAX_EXEC_WORDS + 1]).is_some());
+        assert!(check_exec_command(&[String::from("x").repeat(MAX_EXEC_BYTES + 1)]).is_some());
+        let slug = Slug::parse("my-app").unwrap();
+        assert_eq!(exec_path(&slug), "/api/v1/projects/my-app/exec");
+        let op = OperationId::from_parts(1, 1).unwrap();
+        assert_eq!(
+            operation_exec_path(op),
+            format!("/api/v1/operations/{op}/exec")
+        );
     }
 }

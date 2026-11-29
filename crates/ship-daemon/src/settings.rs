@@ -4,14 +4,15 @@
 //! same pair under `/api/v1/projects/{project}/settings/{key}`.
 //!
 //! Phase 1 knows `publish.address` (host only: `auto`, an address of the
-//! host, or an unspecified address) and `compose.confirm` (host or
-//! project: `ask` or `accept`; phase-1 plan, decisions). A setting lives
-//! in the daemon's store; nothing in a pushed directory can change it.
+//! host, or an unspecified address), `compose.confirm` (host or project:
+//! `ask` or `accept`; phase-1 plan, decisions) and `recovery.restart`
+//! (host or project: `on` or `off`; feat-0004). A setting lives in the
+//! daemon's store; nothing in a pushed directory can change it.
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 
 use serde_json::json;
-use ship_core::api::{COMPOSE_CONFIRM_KEY, PUBLISH_ADDRESS_KEY, SettingView};
+use ship_core::api::{COMPOSE_CONFIRM_KEY, PUBLISH_ADDRESS_KEY, RECOVERY_RESTART_KEY, SettingView};
 use ship_core::deploy::PublishAddress;
 use ship_core::trust::ConfirmPolicy;
 use ship_core::{ApiError, ErrorCode, OperationPhase};
@@ -23,17 +24,32 @@ use crate::queue::{Context, JobFailure};
 /// no identity beyond socket access (ADR-0003 rule 2).
 pub const OPERATOR: &str = "operator";
 
+/// Who an audit event names for what the daemon did by itself
+/// ([`crate::boot`]).
+pub const DAEMON: &str = "daemon";
+
 /// The settings the daemon knows.
-pub const KNOWN: &[&str] = &[PUBLISH_ADDRESS_KEY, COMPOSE_CONFIRM_KEY];
+pub const KNOWN: &[&str] = &[
+    PUBLISH_ADDRESS_KEY,
+    COMPOSE_CONFIRM_KEY,
+    RECOVERY_RESTART_KEY,
+];
 
 /// The settings a project may set for itself.
-pub const PROJECT_SCOPED: &[&str] = &[COMPOSE_CONFIRM_KEY];
+pub const PROJECT_SCOPED: &[&str] = &[COMPOSE_CONFIRM_KEY, RECOVERY_RESTART_KEY];
+
+/// `recovery.restart` on: the daemon may restart, at its start, what Docker
+/// started too early ([`crate::boot`]).
+pub const ON: &str = "on";
+/// `recovery.restart` off.
+pub const OFF: &str = "off";
 
 /// The value a setting has when it was never set.
 pub fn default_value(key: &str) -> Option<&'static str> {
     match key {
         PUBLISH_ADDRESS_KEY => Some("auto"),
         COMPOSE_CONFIRM_KEY => Some(ConfirmPolicy::Ask.as_str()),
+        RECOVERY_RESTART_KEY => Some(ON),
         _ => None,
     }
 }
@@ -43,6 +59,8 @@ pub fn default_value(key: &str) -> Option<&'static str> {
 pub enum Value {
     PublishAddress(PublishAddress),
     ComposeConfirm(ConfirmPolicy),
+    /// `recovery.restart`: `true` for `on`.
+    RecoveryRestart(bool),
 }
 
 impl Value {
@@ -50,6 +68,7 @@ impl Value {
         match self {
             Value::PublishAddress(a) => a.to_string(),
             Value::ComposeConfirm(p) => p.as_str().to_owned(),
+            Value::RecoveryRestart(on) => if on { ON } else { OFF }.to_owned(),
         }
     }
 }
@@ -90,6 +109,11 @@ pub fn parse_value(key: &str, value: &str) -> Result<Value, ApiError> {
             .parse::<ConfirmPolicy>()
             .map(Value::ComposeConfirm)
             .map_err(|_| invalid(format!("{COMPOSE_CONFIRM_KEY} is `ask` or `accept`"))),
+        RECOVERY_RESTART_KEY => match value {
+            ON => Ok(Value::RecoveryRestart(true)),
+            OFF => Ok(Value::RecoveryRestart(false)),
+            _ => Err(invalid(format!("{RECOVERY_RESTART_KEY} is `on` or `off`"))),
+        },
         _ => value
             .parse::<PublishAddress>()
             .map(Value::PublishAddress)
@@ -170,6 +194,10 @@ pub async fn apply(
              capabilities, GPU reservations, restart policies); each is recorded in the \
              audit log, and rejected files are still rejected"
         ),
+        Value::RecoveryRestart(false) => format!(
+            "{key} is now off for the {scope_name}: when the daemon starts it leaves a service \
+             Docker started before its dependency was ready as it is"
+        ),
         _ => format!("{key} is now {text} for the {scope_name}"),
     };
     ctx.log(&line).await?;
@@ -207,9 +235,23 @@ mod tests {
             parse_value("compose.confirm", "yes").unwrap_err().code,
             ErrorCode::InvalidRequest
         );
+        assert!(check_project_key("recovery.restart").is_ok());
+        assert_eq!(
+            parse_value("recovery.restart", "off"),
+            Ok(Value::RecoveryRestart(false))
+        );
+        assert_eq!(
+            parse_value("recovery.restart", "on"),
+            Ok(Value::RecoveryRestart(true))
+        );
+        assert_eq!(
+            parse_value("recovery.restart", "no").unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
         let unset = view("publish.address", None);
         assert_eq!((unset.value.as_str(), unset.updated_at), ("auto", None));
         assert_eq!(view("compose.confirm", None).value, "ask");
+        assert_eq!(view("recovery.restart", None).value, "on");
     }
 
     #[test]

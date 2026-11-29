@@ -16,7 +16,7 @@ use ship_core::api::{
 use ship_core::{OperationStatus, Slug};
 
 use crate::client::{self, ClientError, Endpoint};
-use crate::commands::{FAILURE, Output, USAGE, endpoint, fail, runtime};
+use crate::commands::{FAILURE, Output, ToArgs, USAGE, endpoint, fail, runtime};
 use crate::exit;
 use crate::follow::{self, Halt};
 
@@ -83,6 +83,8 @@ struct Common {
     /// ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 /// What an action needs from the command line, parsed.
@@ -205,7 +207,7 @@ pub(crate) fn remove_question(slug: &Slug, env: &str) -> String {
 
 /// Sends the action, follows its operation and prints how it ended.
 fn run(request: &Request<'_>) -> ExitCode {
-    let endpoint = match endpoint() {
+    let endpoint = match endpoint(&request.common.to) {
         Ok(e) => e,
         Err(code) => return code,
     };

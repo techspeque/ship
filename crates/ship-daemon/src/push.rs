@@ -366,10 +366,13 @@ async fn wait_finished(store: &Store, queue: &Queue, id: OperationId) {
 /// container of it), and, while the deployment is the environment's
 /// latest success, the routes recorded for it that accept a TCP
 /// connection now: no address is shown that does not answer (OVERVIEW
-/// §3.3). A deployment that did not succeed lists no services.
+/// §3.3). A deployment that did not succeed lists no services. A kept
+/// service's containers carry an earlier release ([`crate::deploy::Carried`],
+/// read from `state_dir`).
 pub async fn deployment_of(
     store: &Store,
     docker: &Runner,
+    state_dir: &std::path::Path,
     operation: OperationId,
 ) -> Result<Option<OperationDeploymentView>, ship_store::StoreError> {
     let Some(deployment) = store.deployment_for_operation(operation).await? else {
@@ -400,7 +403,9 @@ pub async fn deployment_of(
         Vec::new()
     };
     let found = containers(docker, &Selector::environment(env.id)).await;
+    let carried = crate::deploy::Carried::read(state_dir, release);
     for service in services {
+        let release = carried.of(&service.name);
         let status = match &found {
             Err(_) => ServiceStatus::Unknown,
             Ok(found) => {

@@ -190,6 +190,104 @@ fn containers_of(env: EnvironmentId) -> String {
     ])
 }
 
+/// A container's id and start time, by name.
+fn identity(name: &str) -> String {
+    docker(&["inspect", "--format", "{{.Id}} {{.State.StartedAt}}", name])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a real Docker Engine; run by the CI docker job"]
+async fn a_push_with_no_change_recreates_nothing_and_a_change_only_its_service() {
+    let d = daemon().await;
+    let compose_file = "services:
+  web:
+    build: .
+  db:
+    image: busybox:1.36
+    command: [\"sh\", \"-c\", \"echo up >> /data/log; exec sleep 3600\"]
+    volumes:
+      - data:/data
+volumes:
+  data: {}
+";
+    // `notes.txt` is in the snapshot but in no image: each push is a new
+    // revision in its own snapshot directory, of the same definition.
+    let files = |marker: &'static str, notes: &'static str| {
+        [
+            ("compose.yaml", compose_file),
+            (
+                "Dockerfile",
+                "FROM busybox:1.36\nCOPY marker.txt /marker.txt\nCMD [\"sleep\", \"3600\"]\n",
+            ),
+            ("marker.txt", marker),
+            ("notes.txt", notes),
+        ]
+    };
+    let first = deploy(&d, "n1", upload(&d, &files("one", "1")).await, false).await;
+    assert_eq!(first.phase, OperationPhase::Succeeded, "{first:?}");
+    let env = environment(&d).await;
+    let project = ComposeProject::new(env);
+    let (web, db) = (
+        format!("{}-web-1", project.name()),
+        format!("{}-db-1", project.name()),
+    );
+    let (web_before, db_before) = (identity(&web), identity(&db));
+    assert!(!web_before.is_empty() && !db_before.is_empty());
+
+    // No change: both containers are the same, with the same start time,
+    // and a new release is recorded.
+    let again = deploy(&d, "n2", upload(&d, &files("one", "2")).await, false).await;
+    assert_eq!(again.phase, OperationPhase::Succeeded, "{again:?}");
+    assert_eq!(identity(&web), web_before);
+    assert_eq!(identity(&db), db_before);
+    let history = d.store().list_deployments(env).await.unwrap();
+    assert!(history[0].release_id.is_some());
+    assert_ne!(history[0].release_id, history[1].release_id);
+
+    // web's source changes: web alone is recreated.
+    let changed = deploy(&d, "n3", upload(&d, &files("two", "3")).await, false).await;
+    assert_eq!(changed.phase, OperationPhase::Succeeded, "{changed:?}");
+    assert_ne!(identity(&web), web_before);
+    assert_eq!(identity(&db), db_before);
+    assert_eq!(docker(&["exec", &web, "cat", "/marker.txt"]), "two");
+    let log = docker(&["exec", &db, "cat", "/data/log"]);
+    assert_eq!(log.lines().count(), 1, "db started once: {log}");
+
+    // A config value on db recreates db alone, with the value; pushed
+    // again, db keeps that container although each release writes its
+    // own env file.
+    let web_now = identity(&web);
+    let headers = [
+        ("content-type", "application/json"),
+        ("idempotency-key", "var-db"),
+    ];
+    let body = json!({ "name": "MODE", "value": "fast", "env": "development", "service": "db" });
+    let r = client::post(
+        &d.target,
+        "/api/v1/projects/app/vars",
+        &headers,
+        RequestBody::bytes(body.to_string().into_bytes()),
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    let json: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(r.status, 202, "{json}");
+    let set = finished(d.store(), json["id"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(set.phase, OperationPhase::Succeeded, "{set:?}");
+    let op = deploy(&d, "n4", upload(&d, &files("two", "4")).await, false).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+    assert_eq!(identity(&web), web_now);
+    let db_now = identity(&db);
+    assert_ne!(db_now, db_before);
+    assert_eq!(docker(&["exec", &db, "printenv", "MODE"]), "fast");
+    let op = deploy(&d, "n5", upload(&d, &files("two", "5")).await, false).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+    assert_eq!(identity(&db), db_now);
+    assert_eq!(identity(&web), web_now);
+    down(&d).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a real Docker Engine; run by the CI docker job"]
 async fn a_multi_service_file_with_a_volume_and_a_health_check_deploys() {

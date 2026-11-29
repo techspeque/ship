@@ -8,7 +8,12 @@
 //! crate can run Docker with an argument vector of its own.
 //!
 //! There is deliberately no builder for `down -v`, `--volumes`, `volume rm`,
-//! `volume prune`, `exec` or `run`.
+//! `volume prune` or `run`. The one exception to [`DENIED`] is
+//! [`container_exec`] (feat-0002), built by its own check: `exec` with no
+//! option at all, then `--`, a container id and the command's words. Docker
+//! reads nothing after `--` as its own flag, so the words reach the command
+//! only; there is no `-i`, `-t`, `--user`, `--env` or `--privileged`, and
+//! nothing that starts a new container.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -112,12 +117,17 @@ impl ComposeProject {
     }
 }
 
-/// The files a Compose project is defined by: the project directory and
-/// one or more Compose files, all absolute paths.
+/// The files a Compose project is defined by: the project directory, one
+/// or more Compose files and the env files interpolation reads, all
+/// absolute paths.
+///
+/// An env file may hold secret values (ADR-0008 rule 7): only its path
+/// reaches argv, as `--env-file`, never what it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposeFiles {
     directory: PathBuf,
     files: Vec<PathBuf>,
+    env_files: Vec<PathBuf>,
 }
 
 impl ComposeFiles {
@@ -143,7 +153,30 @@ impl ComposeFiles {
                 )));
             }
         }
-        Ok(ComposeFiles { directory, files })
+        Ok(ComposeFiles {
+            directory,
+            files,
+            env_files: Vec::new(),
+        })
+    }
+
+    /// These files with `env_files` as the env files interpolation reads,
+    /// in order, later ones overriding earlier ones. Passing any stops
+    /// Compose reading the project directory's `.env` on its own; none
+    /// leaves Compose's default.
+    pub fn with_env_files(
+        mut self,
+        env_files: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<Self, DockerError> {
+        let env_files: Vec<PathBuf> = env_files.into_iter().collect();
+        if let Some(path) = env_files.iter().find(|p| !p.is_absolute()) {
+            return Err(DockerError::InvalidArgument(format!(
+                "`{}` is not an absolute path",
+                path.display()
+            )));
+        }
+        self.env_files = env_files;
+        Ok(self)
     }
 
     pub fn directory(&self) -> &Path {
@@ -152,6 +185,10 @@ impl ComposeFiles {
 
     pub fn files(&self) -> &[PathBuf] {
         &self.files
+    }
+
+    pub fn env_files(&self) -> &[PathBuf] {
+        &self.env_files
     }
 }
 
@@ -183,11 +220,15 @@ fn compose(project: &ComposeProject) -> Vec<OsString> {
     ]
 }
 
-/// [`compose`] plus the project directory and files.
+/// [`compose`] plus the project directory, env files and files.
 fn compose_with_files(project: &ComposeProject, files: &ComposeFiles) -> Vec<OsString> {
     let mut args = compose(project);
     args.push("--project-directory".into());
     args.push(files.directory.clone().into());
+    for env_file in &files.env_files {
+        args.push("--env-file".into());
+        args.push(env_file.clone().into());
+    }
     for file in &files.files {
         args.push("--file".into());
         args.push(file.clone().into());
@@ -372,6 +413,40 @@ pub fn container_logs(id: &str, options: LogOptions) -> Result<Argv, DockerError
     Argv::checked("container logs", args)
 }
 
+/// The Docker part of [`container_exec`], before `--`: no option at all.
+const EXEC_HEAD: [&str; 2] = ["container", "exec"];
+
+/// `container exec -- <id> <word>…`: runs `command` in the running
+/// container `id`, with no TTY, no stdin and the container's own user,
+/// environment and working directory.
+///
+/// The only builder that names `exec`, which stays in [`DENIED`] for every
+/// other. Every word follows `--` and the id, where Docker passes it to the
+/// command and reads no flag from it, so a word may start with `-`. The id
+/// must be a Docker object id; the words must pass
+/// [`ship_core::api::check_exec_command`].
+pub fn container_exec<S: AsRef<str>>(id: &str, command: &[S]) -> Result<Argv, DockerError> {
+    if !is_object_id(id) {
+        return Err(DockerError::InvalidArgument(format!(
+            "`{id}` is not a Docker object id"
+        )));
+    }
+    let words: Vec<String> = command.iter().map(|w| w.as_ref().to_owned()).collect();
+    if let Some(why) = ship_core::api::check_exec_command(&words) {
+        return Err(DockerError::InvalidArgument(why));
+    }
+    let mut args: Vec<OsString> = EXEC_HEAD.iter().map(OsString::from).collect();
+    args.push("--".into());
+    args.push(id.into());
+    args.extend(words.into_iter().map(OsString::from));
+    // Not `Argv::checked`, which refuses `exec`: the head is the constant
+    // above, whose only denied token is `exec` (tested).
+    Ok(Argv {
+        command: "container exec",
+        args,
+    })
+}
+
 /// `ps --all --quiet --no-trunc --filter label=…`: containers carrying
 /// Ship's labels for the selector.
 pub fn container_ids(selector: &Selector) -> Result<Argv, DockerError> {
@@ -474,6 +549,38 @@ pub fn image_inspect(reference: &str) -> Result<Argv, DockerError> {
     Argv::checked("image inspect", args)
 }
 
+/// Whether `id` is an image's content id: `sha256:` and 64 lowercase hex
+/// digits.
+pub fn is_image_id(id: &str) -> bool {
+    id.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// `image tag -- <image id> <reference>`: names an image Ship built.
+pub fn image_tag(id: &str, reference: &str) -> Result<Argv, DockerError> {
+    if !is_image_id(id) {
+        return Err(DockerError::InvalidArgument(format!(
+            "`{}` is not an image id",
+            id.chars().take(80).collect::<String>()
+        )));
+    }
+    if !is_image_reference(reference) {
+        return Err(DockerError::InvalidArgument(format!(
+            "`{}` is not an image reference Ship tags",
+            reference.chars().take(80).collect::<String>()
+        )));
+    }
+    let args: Vec<OsString> = vec![
+        "image".into(),
+        "tag".into(),
+        "--".into(),
+        id.into(),
+        reference.into(),
+    ];
+    Argv::checked("image tag", args)
+}
+
 /// `network inspect -- ids`.
 pub fn network_inspect<S: AsRef<str>>(ids: &[S]) -> Result<Argv, DockerError> {
     let mut args: Vec<OsString> = vec!["network".into(), "inspect".into()];
@@ -552,6 +659,54 @@ mod tests {
         for a in &args[split..].iter().skip(1).collect::<Vec<_>>() {
             assert!(!a.starts_with('-'), "{a} in {args:?}");
         }
+    }
+
+    const CONTAINER: &str = "4f9a1c0d2e3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5";
+
+    #[test]
+    fn exec_puts_every_word_after_the_id() {
+        let argv = container_exec(
+            CONTAINER,
+            &["./manage.py", "migrate", "--privileged", "-v", "sh", "-c"],
+        )
+        .unwrap();
+        assert_eq!(argv.command(), "container exec");
+        assert_eq!(
+            strs(&argv),
+            [
+                "container",
+                "exec",
+                "--",
+                CONTAINER,
+                "./manage.py",
+                "migrate",
+                "--privileged",
+                "-v",
+                "sh",
+                "-c"
+            ]
+        );
+        // Docker's part holds no option and no denied token but `exec`.
+        let head: Vec<&str> = EXEC_HEAD.to_vec();
+        assert_eq!(head, ["container", "exec"]);
+        for a in head {
+            assert!(a == "exec" || !DENIED.contains(&a), "{a}");
+            assert!(!a.starts_with('-'), "{a}");
+        }
+        // `exec` is still refused for any other argv.
+        assert!(Argv::checked("x", vec!["container".into(), "exec".into()]).is_err());
+    }
+
+    #[test]
+    fn exec_refuses_a_bad_id_or_command() {
+        for id in ["", "web", "-it", "ABCDEF123456", "abc"] {
+            assert!(container_exec(id, &["true"]).is_err(), "{id}");
+        }
+        assert!(container_exec(CONTAINER, NO).is_err());
+        assert!(container_exec(CONTAINER, &["", "x"]).is_err());
+        assert!(container_exec(CONTAINER, &["a\0b"]).is_err());
+        let many = vec!["x"; ship_core::api::MAX_EXEC_WORDS + 1];
+        assert!(container_exec(CONTAINER, &many).is_err());
     }
 
     #[test]
@@ -879,5 +1034,77 @@ mod tests {
                 Err(DockerError::InvalidArgument(_))
             ));
         }
+    }
+
+    #[test]
+    fn image_tags_take_an_id_and_a_reference() {
+        let id = format!("sha256:{}", "0a".repeat(32));
+        let target = format!("{}-web:{}", project().name(), "0a".repeat(32));
+        let argv = image_tag(&id, &target).unwrap();
+        assert_eq!(strs(&argv), ["image", "tag", "--", id.as_str(), &target]);
+        assert_safe(&argv);
+        for bad in [
+            "",
+            "-f",
+            "sha256:",
+            "0a0a",
+            "busybox",
+            &format!("sha256:{}", "0A".repeat(32)),
+            &format!("sha256:{}", "0a".repeat(31)),
+        ] {
+            assert!(!is_image_id(bad), "{bad:?}");
+            assert!(matches!(
+                image_tag(bad, &target),
+                Err(DockerError::InvalidArgument(_))
+            ));
+        }
+        for bad in ["", "-f", "--force", "A:b", "a:b:c"] {
+            assert!(matches!(
+                image_tag(&id, bad),
+                Err(DockerError::InvalidArgument(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn env_files_are_paths_before_the_files() {
+        let p = project();
+        let f = files()
+            .with_env_files([
+                PathBuf::from("/srv/ship/snap/.env"),
+                PathBuf::from("/srv/ship/rel/env/_interpolation.env"),
+            ])
+            .unwrap();
+        let args = strs(&compose_config(&p, &f).unwrap());
+        let at = |a: &str| args.iter().position(|x| x == a).unwrap();
+        assert_eq!(
+            args[at("--project-directory")..at("config")],
+            [
+                "--project-directory",
+                "/srv/ship/snap",
+                "--env-file",
+                "/srv/ship/snap/.env",
+                "--env-file",
+                "/srv/ship/rel/env/_interpolation.env",
+                "--file",
+                "/srv/ship/snap/compose.yaml",
+                "--file",
+                "/srv/ship/gen/override.json",
+            ]
+        );
+        for argv in [
+            compose_build(&p, &f, NO).unwrap(),
+            compose_up(&p, &f, NO, UpOptions::default()).unwrap(),
+        ] {
+            let n = strs(&argv).iter().filter(|a| *a == "--env-file").count();
+            assert_eq!(n, 2);
+            assert_safe(&argv);
+        }
+        let plain = strs(&compose_config(&p, &files()).unwrap());
+        assert!(!plain.iter().any(|a| a == "--env-file"), "{plain:?}");
+        assert!(matches!(
+            files().with_env_files([PathBuf::from("rel/x.env")]),
+            Err(DockerError::InvalidArgument(_))
+        ));
     }
 }

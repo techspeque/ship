@@ -19,9 +19,17 @@
 //!   The stop is recorded first, so even if Docker fails nothing in Ship
 //!   starts what the operator stopped (ADR-0006 rule 6); status derives
 //!   from it, so exit 137 or 143 is `stopped`, not `failed`.
-//! - `restart P`: `compose restart` of the services desired `running`;
-//!   `restart P/S`: of that one, refused when it or the environment is
-//!   stopped. The release does not change (ADR-0006 rule 10).
+//! - `restart P`: of the services desired `running`. With no `depends_on`
+//!   among them (as Compose recorded it on their containers), `compose
+//!   restart`; with one, `compose stop` then `compose start`, which brings
+//!   them up in dependency order and waits for each condition, as `compose
+//!   up` does. Refused when one depends on a service desired `stopped`,
+//!   which Compose would start too. `restart P/S`: `compose restart S`,
+//!   refused when it or the environment is stopped. The release does not
+//!   change (ADR-0006 rule 10).
+//! - A `start P` or ordered `restart P` whose dependency does not meet its
+//!   condition fails `health_check_failed` naming it, what it held back
+//!   and what is running; what did start stays running.
 //! - `redeploy P`: the serving deployment's revision deployed again with
 //!   the options it was deployed with and the config stored now
 //!   ([`crate::deploy::run`]).
@@ -34,6 +42,8 @@
 //! `conflict` and run nothing: it comes back only through
 //! `ship push --recreate`.
 
+use std::collections::BTreeMap;
+
 use axum::http::HeaderMap;
 use axum::response::Response;
 use serde_json::json;
@@ -41,10 +51,12 @@ use ship_core::api::{
     REDEPLOY_KIND, REMOVE_KIND, RESTART_KIND, START_KIND, STOP_KIND, is_environment_only,
 };
 use ship_core::{
-    ApiError, DeploymentAction, DeploymentResult, DesiredState, EnvironmentId, ErrorCode,
-    OperationPhase, ServiceId,
+    ApiError, ContainerState, DeploymentAction, DeploymentResult, DesiredState, EnvironmentId,
+    ErrorCode, HealthCheck, Observation, OperationPhase, ServiceId,
 };
-use ship_docker::{ComposeProject, DockerError, compose};
+use ship_docker::{
+    ComposeProject, ContainerObservation, Dependency, DockerError, Selector, compose,
+};
 use ship_store::{Deployment, Environment, NewAuditEvent, NewDeployment, Project, Service, Store};
 
 use crate::deploy::{DeployJob, Deployer, LogForward, docker_failure, recorded_options};
@@ -204,7 +216,7 @@ async fn audit(
 
 /// The deployment serving now: the latest that succeeded, if it is a
 /// deploy (a removal serves nothing).
-fn serving(history: &[Deployment]) -> Option<&Deployment> {
+pub(crate) fn serving(history: &[Deployment]) -> Option<&Deployment> {
     history
         .iter()
         .find(|x| x.result == Some(DeploymentResult::Succeeded))
@@ -220,7 +232,7 @@ fn nothing_deployed() -> JobFailure {
 
 /// A Compose step on the environment's project.
 #[derive(Debug, Clone, Copy)]
-enum Step {
+pub(crate) enum Step {
     Start,
     Stop,
     Restart,
@@ -229,7 +241,7 @@ enum Step {
 
 /// Runs `step` for `services` (every one when empty) with its output in
 /// the operation's log; a failure is the operation's, naming `what`.
-async fn step(
+pub(crate) async fn step(
     ctx: &Context,
     d: &Deployer,
     project: &ComposeProject,
@@ -265,7 +277,7 @@ async fn start_environment(
     }
     ctx.enter(OperationPhase::Deploying, "starting every service")
         .await?;
-    step(ctx, d, project, Step::Start, &[], "starting the services").await?;
+    start_in_order(ctx, d, env, project, &[], "starting the services").await?;
     store
         .set_desired_state(env.id, DesiredState::Running)
         .await?;
@@ -381,6 +393,7 @@ async fn restart(
     if serving(&store.list_deployments(env.id).await?).is_none() {
         return Err(nothing_deployed());
     }
+    let services = store.list_services(env.id).await?;
     let names: Vec<String> = match service {
         Some(s) if s.desired_state == DesiredState::Stopped => {
             return Err(JobFailure::new(
@@ -389,12 +402,10 @@ async fn restart(
             ));
         }
         Some(s) => vec![s.name.clone()],
-        None => store
-            .list_services(env.id)
-            .await?
-            .into_iter()
+        None => services
+            .iter()
             .filter(|s| s.desired_state == DesiredState::Running)
-            .map(|s| s.name)
+            .map(|s| s.name.clone())
             .collect(),
     };
     if names.is_empty() {
@@ -402,12 +413,212 @@ async fn restart(
             .await?;
         return Ok(());
     }
+    // One service is restarted alone, as asked. Several are restarted in
+    // dependency order only when one of them has a dependency: `compose
+    // restart` ignores `depends_on`, `compose start` honours it.
+    let deps = match service {
+        Some(_) => BTreeMap::new(),
+        None => dependencies(d, env).await?,
+    };
+    let ordered = names
+        .iter()
+        .any(|n| deps.get(n).is_some_and(|v| !v.is_empty()));
+    if !ordered {
+        ctx.enter(
+            OperationPhase::Deploying,
+            &format!("restarting {} on the release serving now", names.join(", ")),
+        )
+        .await?;
+        return step(ctx, d, project, Step::Restart, &names, "restarting").await;
+    }
+    // Compose starts a dependency with its dependent, so a dependency the
+    // operator stopped would come back (ADR-0006 rule 6): refused first.
+    for name in &names {
+        for dep in deps.get(name).into_iter().flatten() {
+            let stopped = services
+                .iter()
+                .any(|s| s.name == dep.service && s.desired_state == DesiredState::Stopped);
+            if stopped {
+                return Err(JobFailure::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "{name} depends on {}, which is stopped, and restarting {name} would \
+                         start it; start {} with `ship start`, or stop {name} too",
+                        dep.service, dep.service
+                    ),
+                ));
+            }
+        }
+    }
     ctx.enter(
         OperationPhase::Deploying,
-        &format!("restarting {} on the release serving now", names.join(", ")),
+        &format!(
+            "restarting {} in dependency order on the release serving now",
+            names.join(", ")
+        ),
     )
     .await?;
-    step(ctx, d, project, Step::Restart, &names, "restarting").await
+    step(
+        ctx,
+        d,
+        project,
+        Step::Stop,
+        &names,
+        "stopping before the restart",
+    )
+    .await?;
+    start_in_order(ctx, d, env, project, &names, "starting in dependency order").await
+}
+
+/// The `depends_on` of the environment's services, as Compose recorded it
+/// on their containers.
+async fn dependencies(
+    d: &Deployer,
+    env: &Environment,
+) -> Result<BTreeMap<String, Vec<Dependency>>, JobFailure> {
+    ship_docker::dependencies(d.docker(), &Selector::environment(env.id))
+        .await
+        .map_err(|e| {
+            docker_failure(
+                e,
+                ErrorCode::DeployFailed,
+                "reading the services' dependencies",
+            )
+        })
+}
+
+/// `compose start` of `names` (every service when empty), which brings
+/// them up in dependency order and waits for each dependency's condition.
+/// When it fails and a dependency's condition is not met, the failure is
+/// `health_check_failed` naming that dependency, what it held back, and
+/// what is running and what is not; what did start is left running.
+pub(crate) async fn start_in_order(
+    ctx: &Context,
+    d: &Deployer,
+    env: &Environment,
+    project: &ComposeProject,
+    names: &[String],
+    what: &str,
+) -> Result<(), JobFailure> {
+    let failure = match step(ctx, d, project, Step::Start, names, what).await {
+        Ok(()) => return Ok(()),
+        Err(f) if f.code == ErrorCode::DeployFailed => f,
+        Err(f) => return Err(f),
+    };
+    let selector = Selector::environment(env.id);
+    let (Ok(deps), Ok(containers)) = (
+        ship_docker::dependencies(d.docker(), &selector).await,
+        ship_docker::containers(d.docker(), &selector).await,
+    ) else {
+        return Err(failure);
+    };
+    Err(unmet_dependency(names, &deps, &containers).unwrap_or(failure))
+}
+
+/// The `health_check_failed` failure for the first dependency (by name) of
+/// a service in `names` (every service in `deps` when empty) whose
+/// condition `containers` shows unmet, or `None` when every one is met.
+fn unmet_dependency(
+    names: &[String],
+    deps: &BTreeMap<String, Vec<Dependency>>,
+    containers: &[ContainerObservation],
+) -> Option<JobFailure> {
+    let started: Vec<&str> = if names.is_empty() {
+        deps.keys().map(String::as_str).collect()
+    } else {
+        names.iter().map(String::as_str).collect()
+    };
+    let of = |service: &str| {
+        containers
+            .iter()
+            .find(|c| c.compose_service.as_deref() == Some(service))
+            .map(|c| &c.observation)
+    };
+    // Dependency → (its condition, its state, the services it held back).
+    let mut unmet: BTreeMap<&str, (&str, String, Vec<&str>)> = BTreeMap::new();
+    for &service in &started {
+        for dep in deps.get(service).into_iter().flatten() {
+            let observed = of(&dep.service);
+            if !condition_met(&dep.condition, observed) {
+                unmet
+                    .entry(dep.service.as_str())
+                    .or_insert_with(|| (dep.condition.as_str(), describe(observed), Vec::new()))
+                    .2
+                    .push(service);
+            }
+        }
+    }
+    let (dep, (condition, state, held)) = unmet.into_iter().next()?;
+    let running = |service: &&str| {
+        matches!(
+            of(service),
+            Some(Observation::Reachable {
+                container: ContainerState::Running,
+                ..
+            })
+        )
+    };
+    let (up, down): (Vec<&str>, Vec<&str>) = started.iter().copied().partition(running);
+    let list = |v: &[&str]| {
+        if v.is_empty() {
+            "none".to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
+    Some(JobFailure::new(
+        ErrorCode::HealthCheckFailed,
+        format!(
+            "{dep} did not meet {condition} ({state}), so {} did not start; running now: {}; \
+             not running: {}; once {dep} is fixed, run the command again",
+            held.join(", "),
+            list(&up),
+            list(&down),
+        ),
+    ))
+}
+
+/// Whether `observed` meets a `depends_on` condition, as Compose checks it.
+pub(crate) fn condition_met(condition: &str, observed: Option<&Observation>) -> bool {
+    let Some(Observation::Reachable {
+        container, health, ..
+    }) = observed
+    else {
+        return false;
+    };
+    match condition {
+        "service_healthy" => {
+            *container == ContainerState::Running && *health == HealthCheck::Passing
+        }
+        "service_completed_successfully" => *container == ContainerState::Exited { exit_code: 0 },
+        _ => *container == ContainerState::Running,
+    }
+}
+
+/// A dependency's state in words, for a failure message.
+pub(crate) fn describe(observed: Option<&Observation>) -> String {
+    match observed {
+        None => "it has no container".to_owned(),
+        Some(Observation::DockerUnreachable) => "Docker did not answer".to_owned(),
+        Some(Observation::Reachable {
+            container, health, ..
+        }) => match (container, health) {
+            (ContainerState::Running, HealthCheck::Passing) => "it is healthy".to_owned(),
+            (ContainerState::Running, HealthCheck::Failing) => "it is unhealthy".to_owned(),
+            (ContainerState::Running, HealthCheck::Starting) => {
+                "its health check never passed".to_owned()
+            }
+            (ContainerState::Running, HealthCheck::None) => {
+                "it is running with no health check".to_owned()
+            }
+            (ContainerState::Exited { exit_code }, _) => format!("it exited {exit_code}"),
+            (ContainerState::Created, _) => "it was never started".to_owned(),
+            (ContainerState::Paused, _) => "it is paused".to_owned(),
+            (ContainerState::Restarting, _) => "it is restarting".to_owned(),
+            (ContainerState::Dead, _) => "it is dead".to_owned(),
+            (ContainerState::Absent, _) => "it has no container".to_owned(),
+        },
+    }
 }
 
 async fn redeploy(

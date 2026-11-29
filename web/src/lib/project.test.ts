@@ -25,6 +25,7 @@ import secretsEnvJson from './contract/secrets-environment.json';
 import statusDeployedJson from './contract/status-deployed.json';
 import statusInterruptedJson from './contract/status-interrupted.json';
 import statusNeverJson from './contract/status-never-deployed.json';
+import statusRecoveryJson from './contract/status-recovery-failed.json';
 import varsProjectJson from './contract/vars-project.json';
 import varsServiceJson from './contract/vars-service.json';
 import {
@@ -43,6 +44,7 @@ function guarded<T>(v: unknown, guard: (v: unknown) => v is T): T {
 const deployed = guarded<StatusView>(statusDeployedJson, isStatusView);
 const never = guarded<StatusView>(statusNeverJson, isStatusView);
 const interrupted = guarded<StatusView>(statusInterruptedJson, isStatusView);
+const recovering = guarded<StatusView>(statusRecoveryJson, isStatusView);
 const history = guarded<DeploymentList>(deploymentsJson, isDeploymentList);
 
 describe('statusPage', () => {
@@ -109,6 +111,17 @@ describe('statusPage', () => {
     expect(statusPage(interrupted).lastDeployment?.release).toBe(
       interrupted.last_deployment?.release_id,
     );
+  });
+
+  it("shows the daemon's restart that gave up, its message and command as the API reports them", () => {
+    expect(statusPage(deployed).recovery).toBeNull();
+    const r = recovering.recovery;
+    expect(r).not.toBeNull();
+    expect(statusPage(recovering).recovery).toEqual({
+      operationId: r?.operation_id,
+      message: r?.message,
+      command: r?.command,
+    });
   });
 
   it('every service status is shown as its own string with a glyph', () => {

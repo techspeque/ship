@@ -85,15 +85,22 @@ impl fmt::Debug for ComposeConfig {
 pub struct DeployLabels {
     pub project: ProjectId,
     pub environment: EnvironmentId,
-    /// The release being deployed: on containers and built images.
+    /// The release being deployed: on the containers of every service not
+    /// in `kept`.
     pub release: ReleaseId,
     /// The Ship service id of every Compose service in the file.
     pub services: BTreeMap<String, ServiceId>,
-    /// The release recorded on networks and volumes, which the
-    /// environment's releases share. Keep it the release that first created
-    /// them: Compose treats a volume whose labels changed as diverged and
-    /// asks to recreate it, which would lose its data.
+    /// The release recorded on networks, volumes and built images, which
+    /// the environment's releases share. Keep it the release that first
+    /// created them: Compose treats a volume whose labels changed as
+    /// diverged and asks to recreate it, which would lose its data, and an
+    /// image labelled with each new release would be a new image every time
+    /// (fix-0013).
     pub shared_release: ReleaseId,
+    /// Services whose containers keep the release they already carry,
+    /// because their definition is unchanged: a label that stays the same
+    /// leaves Compose nothing to recreate (fix-0013).
+    pub kept: BTreeMap<String, ReleaseId>,
 }
 
 /// A Compose override that adds Ship's four labels to every service's
@@ -113,17 +120,23 @@ pub fn labels_override(
         let id = labels.services.get(&name).ok_or_else(|| {
             DockerError::InvalidArgument(format!("Compose service `{name}` has no Ship service id"))
         })?;
-        let ship = ShipLabels {
-            project: labels.project,
-            environment: labels.environment,
-            service: Some(*id),
-            release: labels.release,
-        }
-        .to_json();
+        let of = |release| {
+            ShipLabels {
+                project: labels.project,
+                environment: labels.environment,
+                service: Some(*id),
+                release,
+            }
+            .to_json()
+        };
+        let release = labels.kept.get(&name).copied().unwrap_or(labels.release);
         let mut entry = Map::new();
-        entry.insert("labels".to_owned(), ship.clone());
+        entry.insert("labels".to_owned(), of(release));
         if service.get("build").is_some_and(|b| !b.is_null()) {
-            entry.insert("build".to_owned(), json!({ "labels": ship }));
+            entry.insert(
+                "build".to_owned(),
+                json!({ "labels": of(labels.shared_release) }),
+            );
         }
         services.insert(name, Value::Object(entry));
     }
@@ -468,6 +481,7 @@ mod tests {
             ]
             .into(),
             shared_release: ReleaseId::from_parts(1, 1).unwrap(),
+            kept: BTreeMap::new(),
         }
     }
 
@@ -505,15 +519,16 @@ mod tests {
         let text = labels_override(&canonical(), &labels).unwrap();
         assert!(!text.contains("hunter2"), "{text}");
         let v: Value = serde_json::from_str(&text).unwrap();
-        let svc = |name: &str| {
+        let svc_at = |name: &str, release: ReleaseId| {
             let id = labels.services[name];
             json!({
                 "dev.ship.project": labels.project.to_string(),
                 "dev.ship.environment": labels.environment.to_string(),
                 "dev.ship.service": id.to_string(),
-                "dev.ship.release": labels.release.to_string(),
+                "dev.ship.release": release.to_string(),
             })
         };
+        let svc = |name: &str| svc_at(name, labels.release);
         let shared = json!({
             "dev.ship.project": labels.project.to_string(),
             "dev.ship.environment": labels.environment.to_string(),
@@ -524,7 +539,10 @@ mod tests {
             v,
             json!({
                 "services": {
-                    "web": { "labels": svc("web"), "build": { "labels": svc("web") } },
+                    "web": {
+                        "labels": svc("web"),
+                        "build": { "labels": svc_at("web", labels.shared_release) },
+                    },
                     "db": { "labels": svc("db") },
                 },
                 "networks": {
@@ -535,6 +553,28 @@ mod tests {
                     "data": { "labels": shared },
                 },
             })
+        );
+    }
+
+    #[test]
+    fn a_kept_service_keeps_its_release_and_images_the_shared_one() {
+        let mut labels = deploy_labels();
+        let earlier = ReleaseId::from_parts(5, 5).unwrap();
+        labels.kept.insert("db".to_owned(), earlier);
+        let v: Value =
+            serde_json::from_str(&labels_override(&canonical(), &labels).unwrap()).unwrap();
+        let release = |p: &str| v.pointer(p).and_then(Value::as_str).unwrap().to_owned();
+        assert_eq!(
+            release("/services/db/labels/dev.ship.release"),
+            earlier.to_string()
+        );
+        assert_eq!(
+            release("/services/web/labels/dev.ship.release"),
+            labels.release.to_string()
+        );
+        assert_eq!(
+            release("/services/web/build/labels/dev.ship.release"),
+            labels.shared_release.to_string()
         );
     }
 

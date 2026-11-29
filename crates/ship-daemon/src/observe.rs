@@ -211,6 +211,7 @@ mod tests {
             },
             observation,
             restart_count: restarts,
+            started_at: None,
         }
     }
 

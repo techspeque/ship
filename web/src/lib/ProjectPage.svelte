@@ -184,6 +184,22 @@
       </p>
     {/if}
 
+    {#if page.recovery !== null}
+      <p
+        class="mt-3 rounded-md px-3 py-2 text-sm ring-1 {TONE_CLASSES.warn}"
+        data-field="recovery"
+      >
+        <span aria-hidden="true" class="font-mono">!</span>
+        The daemon's own restart after Docker started the services gave up:
+        {page.recovery.message}.
+        <a
+          class={LINK}
+          href={href({ page: 'operation', project, id: page.recovery.operationId })}
+          >Its operation</a
+        >. Once the cause is fixed, run <code class="font-mono">{page.recovery.command}</code>.
+      </p>
+    {/if}
+
     <div class="mt-4 flex flex-wrap gap-2" role="group" aria-label="Actions on {project}">
       {#each actionsFor({ project, environment: page.environment, service: null, services: [] }) as a (a)}
         <button type="button" class={BUTTON} disabled={sending} onclick={() => ask(a, null)}>

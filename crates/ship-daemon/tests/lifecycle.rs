@@ -6,7 +6,9 @@
 //!   each name in `$FAKE_DIR/services`, `<name>.running.json`, or
 //!   `<name>.exited.json` while `<name>.stopped` exists; `compose stop`
 //!   creates `<name>.stopped` for the services named (every one for none),
-//!   `start` and `restart` remove it, `down` removes the ids.
+//!   `start` and `restart` remove it, `down` removes the ids. While
+//!   `$FAKE_DIR/start_fails` exists, `start` starts only the services it
+//!   names and exits 1, as Compose does when a dependency fails.
 //! - [`PIPELINE`] builds and runs a Dockerfile project as `deploy.rs`'s
 //!   fake does, `stop` making its container exit 143 and `down` removing
 //!   it.
@@ -72,6 +74,11 @@ for a in "$@"; do
   fi
 done
 if [ -z "$named" ]; then named=$(cat "$d/services"); fi
+if [ "$cmd" = start ] && [ -f "$d/start_fails" ]; then
+  for s in $(cat "$d/start_fails"); do rm -f "$d/$s.stopped"; done
+  echo "dependency failed to start" >&2
+  exit 1
+fi
 case "$cmd" in
   stop) for s in $named; do touch "$d/$s.stopped"; done;;
   start|restart) for s in $named; do rm -f "$d/$s.stopped"; done;;
@@ -118,7 +125,7 @@ case "$first" in
     prj=$(grep -m1 '"dev.ship.project": "prj_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     env=$(grep -m1 '"dev.ship.environment": "env_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     svc=$(grep -m1 '"dev.ship.service": "svc_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
-    rel=$(grep -m1 '"image"' "$c" | sed 's/.*:\(rel_[a-z0-9]*\)".*/\1/')
+    rel=$(awk '/^  "services"/{s=1} /^  "volumes"/{s=0} s && /^        "dev.ship.release"/{sub(/.*: "/,""); sub(/".*/,""); print; exit}' "$l")
     state='"Status":"running","ExitCode":0'
     if [ -f "$d/stopped" ]; then state='"Status":"exited","ExitCode":143'; fi
     printf '[{"Id":"%s","Name":"/ship-web-1","RestartCount":0,"Config":{"Labels":{"dev.ship.project":"%s","dev.ship.environment":"%s","dev.ship.service":"%s","dev.ship.release":"%s","com.docker.compose.service":"web"}},"State":{%s,"OOMKilled":false}}]\n' "$ID" "$prj" "$env" "$svc" "$rel" "$state"
@@ -586,6 +593,95 @@ async fn restart_keeps_the_release_and_skips_stopped_services() {
     let history = f.store().list_deployments(s.env.id).await.unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].release_id, Some(s.rel));
+}
+
+/// Makes `web` depend on `worker` with `service_healthy`, as Compose
+/// records it on web's containers, and gives worker's running container
+/// the health `health`.
+fn web_depends_on_worker(f: &Fixture, health: &str) {
+    for state in ["running", "exited"] {
+        let path = f.fake.join(format!("web.{state}.json"));
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        v["Config"]["Labels"]["com.docker.compose.depends_on"] =
+            json!("worker:service_healthy:false");
+        fs::write(&path, v.to_string()).unwrap();
+    }
+    let path = f.fake.join("worker.running.json");
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v["State"]["Health"] = json!({ "Status": health });
+    fs::write(&path, v.to_string()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_with_dependencies_stops_then_starts_in_dependency_order() {
+    let f = fixture(Fake::Services).await;
+    let s = seed(&f).await;
+    web_depends_on_worker(&f, "healthy");
+    let before = f.invocations().len();
+    succeeded(&f.act("restart", "", "restart").await);
+    let done = mutations(&f.invocations()[before..]);
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert!(done[0].ends_with("[stop][--][web][worker]"), "{done:?}");
+    assert!(done[1].ends_with("[start][--][web][worker]"), "{done:?}");
+    // One service alone is restarted as before.
+    let before = f.invocations().len();
+    succeeded(&f.act("restart", "?service=web", "restart-web").await);
+    let done = mutations(&f.invocations()[before..]);
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert!(done[0].ends_with("[restart][--][web]"), "{done:?}");
+    let history = f.store().list_deployments(s.env.id).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].release_id, Some(s.rel));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_refuses_to_start_a_stopped_dependency() {
+    let f = fixture(Fake::Services).await;
+    seed(&f).await;
+    web_depends_on_worker(&f, "healthy");
+    succeeded(&f.act("stop", "?service=worker", "stop-worker").await);
+    let before = f.invocations().len();
+    let op = f.act("restart", "", "restart").await;
+    refused(&op, "conflict");
+    let message = op.failure_message.as_deref().unwrap();
+    assert!(
+        message.contains("web depends on worker, which is stopped"),
+        "{message}"
+    );
+    assert!(mutations(&f.invocations()[before..]).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dependency_that_is_not_healthy_fails_naming_it() {
+    let f = fixture(Fake::Services).await;
+    let s = seed(&f).await;
+    web_depends_on_worker(&f, "unhealthy");
+    // Compose starts worker, finds it unhealthy and leaves web stopped.
+    f.control("start_fails", "worker");
+    let expected = "worker did not meet service_healthy (it is unhealthy), so web did not \
+                    start; running now: worker; not running: web";
+    let op = f.act("restart", "", "restart").await;
+    refused(&op, "health_check_failed");
+    let message = op.failure_message.as_deref().unwrap();
+    assert!(message.starts_with(expected), "{message}");
+    let services = f.store().list_services(s.env.id).await.unwrap();
+    assert!(
+        services
+            .iter()
+            .all(|x| x.desired_state == DesiredState::Running)
+    );
+
+    // `start P` reports it the same way.
+    succeeded(&f.act("stop", "", "stop-all").await);
+    let op = f.act("start", "", "start-all").await;
+    refused(&op, "health_check_failed");
+    let message = op.failure_message.as_deref().unwrap();
+    assert!(message.starts_with(expected), "{message}");
+
+    // Any other start failure stays `deploy_failed`.
+    web_depends_on_worker(&f, "healthy");
+    let op = f.act("start", "", "start-again").await;
+    refused(&op, "deploy_failed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

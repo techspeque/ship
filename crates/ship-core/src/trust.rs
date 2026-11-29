@@ -588,6 +588,8 @@ fn reservation_text(d: &Value) -> String {
     let capabilities = words("capabilities");
     let driver = d.get("driver").and_then(Value::as_str).unwrap_or("any");
     let count = match d.get("count") {
+        // `docker compose config` writes `count: all` as -1.
+        Some(Value::Number(n)) if n.as_i64() == Some(-1) => "all".to_owned(),
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::String(s)) => s.clone(),
         _ => match d.get("device_ids") {
@@ -966,6 +968,26 @@ mod tests {
             [Rule::RestartPolicy]
         );
         assert_eq!(rules(&one(json!({ "gpus": "all" }))), [Rule::Gpu]);
+    }
+
+    #[test]
+    fn a_reservation_of_all_devices_reads_all_and_a_number_is_unchanged() {
+        let text = |count: Value| {
+            let e = one(
+                json!({ "deploy": { "resources": { "reservations": { "devices": [
+                    { "capabilities": ["gpu"], "driver": "nvidia", "count": count },
+                ]}}}}),
+            );
+            assert_eq!(rules(&e), [Rule::Gpu]);
+            e.items[0].text.clone()
+        };
+        // Compose normalises `count: all` to -1.
+        let all = text(json!(-1));
+        assert!(all.ends_with("count all)"), "{all}");
+        assert!(!all.contains("-1"), "{all}");
+        assert!(text(json!("all")).ends_with("count all)"));
+        assert!(text(json!(1)).ends_with("count 1)"));
+        assert!(text(json!(2)).ends_with("count 2)"));
     }
 
     #[test]

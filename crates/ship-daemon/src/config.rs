@@ -26,6 +26,12 @@
 //! references, so [`stale_services`] can tell which services run with
 //! values older than the stored ones (rule 6) without keeping a value.
 //! [`prune`] removes the env files of releases that will not run again.
+//!
+//! A Compose file's interpolation ([`interpolation`], fix-0012) reads the
+//! project's and the environment's entries from one more env file, passed
+//! to `compose config`, `build` and `up` as `--env-file` (its path, never a
+//! value): a scratch file while `validating`, removed as soon as Compose
+//! has read it, then `<release>/env/_interpolation.env`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -495,17 +501,219 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    /// `files` with `config.yaml` added last, when there is one.
+    /// `files` with `config.yaml` added last, when there is one, and the
+    /// same env files.
     pub fn files(&self, files: ComposeFiles) -> Result<ComposeFiles, JobFailure> {
         match &self.override_file {
             None => Ok(files),
             Some(path) => {
                 let mut list: Vec<PathBuf> = files.files().to_vec();
                 list.push(path.clone());
-                ComposeFiles::new(files.directory(), list).map_err(internal_docker)
+                ComposeFiles::new(files.directory(), list)
+                    .and_then(|f| f.with_env_files(files.env_files().to_vec()))
+                    .map_err(internal_docker)
             }
         }
     }
+}
+
+// ---- interpolation (fix-0012) ----
+
+/// The release's interpolation env file, in [`ENV_DIR`]. A service name
+/// never starts with `_`, so it is no service's env file.
+pub const INTERPOLATION_FILE: &str = "_interpolation.env";
+/// Where `validating` writes the interpolation env file of an operation
+/// before any release exists: `<state>/interpolation/<operation id>.env`.
+pub const INTERPOLATION_DIR: &str = "interpolation";
+
+/// The variables Compose interpolation reads for an environment: its
+/// project's and its own entries, the environment's winning (rule 1). A
+/// service's own entries are not among them: interpolation is one pass over
+/// the whole file, where two services could disagree about a name.
+///
+/// Holds secret values: `Debug` names nothing but the entries' names.
+pub struct Interpolation {
+    entries: BTreeMap<String, Entry>,
+    /// The env file's text; empty when there are no entries.
+    text: SecretValue,
+    /// Each secret's name and value, for [`Interpolation::secret_in`].
+    secrets: Vec<(String, SecretValue)>,
+}
+
+impl std::fmt::Debug for Interpolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Interpolation")
+            .field("names", &self.entries.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl Interpolation {
+    /// Whether there is nothing to interpolate with: then no env file is
+    /// written and Compose keeps its default.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// "config A, B; secrets S": names only.
+    pub fn describe(&self) -> String {
+        let (vars, secrets): (Vec<_>, Vec<_>) = self
+            .entries
+            .iter()
+            .partition(|(_, e)| matches!(e, Entry::Var(_)));
+        let names = |v: Vec<(&String, &Entry)>| {
+            v.into_iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut out = Vec::new();
+        if !vars.is_empty() {
+            out.push(format!("config {}", names(vars)));
+        }
+        if !secrets.is_empty() {
+            out.push(format!("secrets {}", names(secrets)));
+        }
+        out.join("; ")
+    }
+
+    /// The non-secret part, for the release fingerprint.
+    pub fn fingerprint(&self) -> Value {
+        fingerprint_part(&self.entries)
+    }
+
+    /// The name of a secret whose (non-empty) value occurs in any string
+    /// of `value`, keys included.
+    pub fn secret_in(&self, value: &Value) -> Option<&str> {
+        fn holds(v: &Value, needle: &str) -> bool {
+            match v {
+                Value::String(s) => s.contains(needle),
+                Value::Array(list) => list.iter().any(|x| holds(x, needle)),
+                Value::Object(map) => map
+                    .iter()
+                    .any(|(k, x)| k.contains(needle) || holds(x, needle)),
+                Value::Number(n) => n.to_string().contains(needle),
+                _ => false,
+            }
+        }
+        self.secrets
+            .iter()
+            .find(|(_, s)| !s.expose().is_empty() && holds(value, s.expose()))
+            .map(|(n, _)| n.as_str())
+    }
+
+    /// Writes the env file to `path` (0600), its directory `dir` created
+    /// 0700 if missing. `None` when there are no entries.
+    fn write_in(&self, dir: &Path, path: PathBuf) -> Result<Option<PathBuf>, JobFailure> {
+        if self.is_empty() {
+            return Ok(None);
+        }
+        create_private_dir(dir)?;
+        write_file(&path, self.text.expose().as_bytes())?;
+        Ok(Some(path))
+    }
+
+    /// Writes the release's interpolation env file into the release in
+    /// `release`: `<release>/env/_interpolation.env`, pruned with the
+    /// release's other env files.
+    pub fn write_release(&self, release: &Path) -> Result<Option<PathBuf>, JobFailure> {
+        let dir = release.join(ENV_DIR);
+        self.write_in(&dir, dir.join(INTERPOLATION_FILE))
+    }
+
+    /// Writes the env file `validating` reads the Compose file with; it is
+    /// removed when the returned guard drops.
+    pub fn write_scratch(
+        &self,
+        state_dir: &Path,
+        operation: impl std::fmt::Display,
+    ) -> Result<Scratch, JobFailure> {
+        let dir = state_dir.join(INTERPOLATION_DIR);
+        let path = self.write_in(&dir, dir.join(format!("{operation}.env")))?;
+        Ok(Scratch(path))
+    }
+}
+
+/// An interpolation env file removed when this drops.
+#[derive(Debug)]
+pub struct Scratch(Option<PathBuf>);
+
+impl Scratch {
+    pub fn path(&self) -> Option<&Path> {
+        self.0.as_deref()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0
+            && let Err(e) = fs::remove_file(path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            tracing::error!(error = %e, "an interpolation env file was not removed");
+        }
+    }
+}
+
+/// The env files interpolation reads for a project in `directory` with
+/// Ship's file `ours`: none without one (Compose's default, which reads
+/// the directory's `.env`); else that `.env`, when the snapshot has one,
+/// then Ship's, so Ship's values win.
+pub fn env_files(directory: &Path, ours: Option<&Path>) -> Vec<PathBuf> {
+    let Some(ours) = ours else {
+        return Vec::new();
+    };
+    let dotenv = directory.join(".env");
+    let mut out = Vec::new();
+    if fs::symlink_metadata(&dotenv).is_ok_and(|m| m.is_file()) {
+        out.push(dotenv);
+    }
+    out.push(ours.to_path_buf());
+    out
+}
+
+/// The interpolation variables of `environment` as stored now.
+pub async fn interpolation(
+    d: &Deployer,
+    environment: &Environment,
+) -> Result<Interpolation, JobFailure> {
+    let store = d.store();
+    let secrets = SecretStore::new(d.state_dir());
+    let defaults = BTreeMap::new();
+    let project = layer(store, ConfigTarget::Project(environment.project_id)).await?;
+    let own = layer(store, ConfigTarget::Environment(environment.id)).await?;
+    let entries = rules::resolve(&[&defaults, &project, &own]);
+    let mut text = String::new();
+    let mut values = Vec::new();
+    for (name, entry) in &entries {
+        match entry {
+            Entry::Var(value) => text.push_str(&rules::env_file_line(name, value)),
+            Entry::Secret(record) => {
+                let value = read_secret(&secrets, name, record)?;
+                text.push_str(&rules::env_file_line(name, value.expose()));
+                values.push((name.clone(), value));
+            }
+        }
+    }
+    Ok(Interpolation {
+        entries,
+        text: SecretValue::new(text),
+        secrets: values,
+    })
+}
+
+fn read_secret(
+    secrets: &SecretStore,
+    name: &str,
+    record: &SecretRecord,
+) -> Result<SecretValue, JobFailure> {
+    secrets.read(&record.backend_ref).map_err(|e| {
+        tracing::error!(secret = %name, error = %e, "a secret's value cannot be read");
+        JobFailure::new(
+            ErrorCode::Internal,
+            format!("the value of secret {name} cannot be read; set it again"),
+        )
+    })
 }
 
 /// Writes the env files, `config.yaml` and `config.json` of the release in
@@ -540,13 +748,7 @@ pub async fn prepare(
             match entry {
                 Entry::Var(value) => text.push_str(&rules::env_file_line(name, value)),
                 Entry::Secret(record) => {
-                    let value = secrets.read(&record.backend_ref).map_err(|e| {
-                        tracing::error!(secret = %name, error = %e, "a secret's value cannot be read");
-                        JobFailure::new(
-                            ErrorCode::Internal,
-                            format!("the value of secret {name} cannot be read; set it again"),
-                        )
-                    })?;
+                    let value = read_secret(&secrets, name, record)?;
                     text.push_str(&rules::env_file_line(name, value.expose()));
                 }
             }
@@ -732,6 +934,41 @@ mod tests {
         let part = fingerprint_part(&a).to_string();
         assert!(!part.contains("aa"), "{part}");
         assert!(part.contains("\"S\""), "{part}");
+    }
+
+    #[test]
+    fn interpolation_names_only_and_finds_a_secret() {
+        let mut entries = BTreeMap::new();
+        entries.insert("A".to_owned(), Entry::Var("1".to_owned()));
+        entries.insert("S".to_owned(), secret("ref"));
+        let i = Interpolation {
+            entries,
+            text: SecretValue::new("A=\"1\"\nS=\"hunter2\"\n"),
+            secrets: vec![("S".to_owned(), SecretValue::new("hunter2"))],
+        };
+        assert_eq!(i.describe(), "config A; secrets S");
+        assert!(!format!("{i:?}").contains("hunter2"));
+        let build = json!({ "context": "/snap", "args": { "TOKEN": "x-hunter2-y" } });
+        assert_eq!(i.secret_in(&build), Some("S"));
+        let key = json!({ "labels": { "hunter2": "" } });
+        assert_eq!(i.secret_in(&key), Some("S"));
+        assert_eq!(i.secret_in(&json!({ "context": "/snap" })), None);
+        assert_eq!(i.secret_in(&Value::Null), None);
+        assert!(!i.fingerprint().to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn env_files_keep_the_snapshot_dotenv_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("ours.env");
+        assert!(env_files(dir.path(), None).is_empty());
+        assert_eq!(env_files(dir.path(), Some(&ours)), vec![ours.clone()]);
+        fs::write(dir.path().join(".env"), "X=1\n").unwrap();
+        assert!(env_files(dir.path(), None).is_empty());
+        assert_eq!(
+            env_files(dir.path(), Some(&ours)),
+            [dir.path().join(".env"), ours]
+        );
     }
 
     #[test]

@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use ship_core::api::{
     DeploymentFailureView, DeploymentList, DeploymentView, EndpointView, EnvironmentView,
     InterruptionView, LastDeploymentView, LogLineView, OperationEventView, OperationFailureView,
-    OperationView, ProjectRef, SecretList, SecretView, ServiceStatusView, StatusView, VarList,
-    VarView,
+    OperationView, ProjectRef, RecoveryView, SecretList, SecretView, ServiceStatusView, StatusView,
+    VarList, VarView,
 };
 use ship_core::{
     ApiError, ConfigScope, DeploymentAction, DeploymentResult, DesiredState, DockerInfo,
@@ -157,6 +157,7 @@ fn status_samples() -> Vec<(&'static str, StatusView)> {
                     ended_at: Some(ts(1_767_323_085_000)),
                 }),
                 interruption: None,
+                recovery: None,
                 services: vec![
                     ServiceStatusView {
                         id: "svc_01aryz6s41tsv4rrffq69g5fav".parse().unwrap(),
@@ -207,6 +208,7 @@ fn status_samples() -> Vec<(&'static str, StatusView)> {
                     phase: "verifying".to_owned(),
                     command: "ship redeploy my-app".to_owned(),
                 }),
+                recovery: None,
                 services: vec![ServiceStatusView {
                     id: "svc_01aryz6s41tsv4rrffq69g5fav".parse().unwrap(),
                     name: "web".to_owned(),
@@ -221,12 +223,50 @@ fn status_samples() -> Vec<(&'static str, StatusView)> {
             },
         ),
         (
+            "status-recovery-failed",
+            StatusView {
+                project: project.clone(),
+                environment: environment.clone(),
+                last_deployment: Some(LastDeploymentView {
+                    id: "dep_01aryz6s41tsv4rrffq69g5fav".parse().unwrap(),
+                    action: "deploy".to_owned(),
+                    release_id: Some(REL.parse().unwrap()),
+                    operation_id: OP.parse().unwrap(),
+                    result: Some("succeeded".to_owned()),
+                    started_at: ts(1_767_323_045_000),
+                    ended_at: Some(ts(1_767_323_085_000)),
+                }),
+                interruption: None,
+                recovery: Some(RecoveryView {
+                    operation_id: OP_FAILED.parse().unwrap(),
+                    message: "after Docker started the services while no daemon was watching, \
+                              the daemon restarted web in dependency order 3 times, and they \
+                              still fail (web: it is unhealthy); it does nothing more until it \
+                              starts again: fix the cause, then run `ship restart my-app`"
+                        .to_owned(),
+                    command: "ship restart my-app".to_owned(),
+                }),
+                services: vec![ServiceStatusView {
+                    id: "svc_01aryz6s41tsv4rrffq69g5fav".parse().unwrap(),
+                    name: "web".to_owned(),
+                    kind: "compose".to_owned(),
+                    desired_state: "running".to_owned(),
+                    status: "unhealthy".to_owned(),
+                    restarts: 0,
+                    observed_at: ts(1_767_323_100_000),
+                    stale_config: false,
+                    endpoints: vec![],
+                }],
+            },
+        ),
+        (
             "status-never-deployed",
             StatusView {
                 project,
                 environment,
                 last_deployment: None,
                 interruption: None,
+                recovery: None,
                 services: vec![],
             },
         ),

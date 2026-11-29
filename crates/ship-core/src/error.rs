@@ -62,6 +62,9 @@ string_enum! {
         /// The daemon already holds as many unfinished operations as its
         /// queue length allows (ADR-0011 rule 10).
         QueueFull => "queue_full",
+        /// A command run by `ship exec` exited non-zero, or ran past its
+        /// timeout.
+        CommandFailed => "command_failed",
     }
 }
 
@@ -88,7 +91,8 @@ impl ErrorCode {
             | ErrorCode::IdempotencyConflict
             | ErrorCode::BuildFailed
             | ErrorCode::DeployFailed
-            | ErrorCode::HealthCheckFailed => 422,
+            | ErrorCode::HealthCheckFailed
+            | ErrorCode::CommandFailed => 422,
             ErrorCode::UnsupportedApiVersion => 426,
             ErrorCode::ConfirmationRequired => 428,
             ErrorCode::Internal => 500,
@@ -331,6 +335,7 @@ mod tests {
             "insufficient_storage",
             "interrupted",
             "queue_full",
+            "command_failed",
         ];
         let got: Vec<&str> = ErrorCode::ALL.iter().map(|c| c.as_str()).collect();
         assert_eq!(got, expected);
@@ -381,6 +386,7 @@ mod tests {
             (InsufficientStorage, 507),
             (Interrupted, 503),
             (QueueFull, 429),
+            (CommandFailed, 422),
         ];
         assert_eq!(table.len(), ErrorCode::ALL.len());
         for (code, status) in table {

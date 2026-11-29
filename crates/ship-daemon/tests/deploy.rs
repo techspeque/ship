@@ -18,7 +18,7 @@ use ship_core::{
     DeploymentResult, OperationId, OperationPhase, ReleaseId, RevisionId, RouteStatus, SecretValue,
     Slug,
 };
-use ship_daemon::deploy::{COMPOSE_FILE, LABELS_FILE, release_dir};
+use ship_daemon::deploy::{COMPOSE_FILE, Carried, LABELS_FILE, release_dir};
 use ship_daemon::upload::snapshot_dir;
 use ship_daemon::{DeploySettings, Redactor};
 use ship_docker::Runner;
@@ -29,6 +29,8 @@ use ship_store::{Deployment, Operation, Store};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const SECRET: &str = "hunter2-deploy-secret";
+/// The fake's `ID`: every image it reports is `sha256:<FAKE_ID>`.
+const FAKE_ID: &str = "4f9a1c0d2e3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5";
 
 /// A fake `docker`. Every invocation is appended to `$FAKE_DIR/log` as
 /// one line of `[arg]`s. It answers:
@@ -41,7 +43,7 @@ const SECRET: &str = "hunter2-deploy-secret";
 ///   two files in `$FAKE_DIR/up_files`;
 /// - `ps` by Ship's environment label: one container once something is
 ///   up; `container inspect`: that container, labelled from the files last
-///   brought up (the release from the image tag), running, with the health
+///   brought up (the release from the service's labels), running, with the health
 ///   status in `$FAKE_DIR/health` if any;
 /// - anything else: success with no output (an empty project).
 const SCRIPT: &str = r##"#!/bin/sh
@@ -57,7 +59,7 @@ f2=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--file" ]; then
-    if [ -z "$f1" ]; then f1="$a"; else f2="$a"; fi
+    if [ -z "$f1" ]; then f1="$a"; elif [ -z "$f2" ]; then f2="$a"; fi
   fi
   if [ -z "$cmd" ]; then
     case "$a" in config|build|up|stop|start|restart|down) cmd="$a";; esac
@@ -82,7 +84,7 @@ case "$first" in
     prj=$(grep -m1 '"dev.ship.project": "prj_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     env=$(grep -m1 '"dev.ship.environment": "env_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     svc=$(grep -m1 '"dev.ship.service": "svc_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
-    rel=$(grep -m1 '"image"' "$c" | sed 's/.*:\(rel_[a-z0-9]*\)".*/\1/')
+    rel=$(awk '/^  "services"/{s=1} /^  "volumes"/{s=0} s && /^        "dev.ship.release"/{sub(/.*: "/,""); sub(/".*/,""); print; exit}' "$l")
     health=""
     h=$(cat "$d/health" 2>/dev/null)
     if [ -n "$h" ]; then health=",\"Health\":{\"Status\":\"$h\"}"; fi
@@ -379,7 +381,19 @@ async fn a_dockerfile_deploys_and_records_its_route() {
     let web = &doc["services"]["web"];
     assert_eq!(web["build"]["context"], snapshot.to_str().unwrap());
     assert_eq!(web["build"]["dockerfile"], "Dockerfile");
-    assert_eq!(web["image"], format!("ship_{}-web:{release}", env.id));
+    // Built under the release's tag, then named by its content (fix-0013),
+    // not by its id (f-065).
+    let tag = web["image"].as_str().unwrap();
+    let hex = tag
+        .strip_prefix(&format!("ship_{}-web:", env.id))
+        .unwrap_or_else(|| panic!("{tag}"));
+    assert!(hex.len() == 64 && hex != FAKE_ID, "{tag}");
+    assert!(
+        f.invocations()
+            .contains(&format!("[image][tag][--][sha256:{FAKE_ID}][{tag}]")),
+        "{:?}",
+        f.invocations()
+    );
     assert_eq!(web["restart"], "unless-stopped");
     assert_eq!(
         web["ports"],
@@ -855,6 +869,104 @@ async fn volumes_are_named_and_kept() {
             a.to_string()
         );
     }
+}
+
+/// The release on `web`'s containers under `release`, from its override.
+fn web_release(f: &Fixture, release: ReleaseId) -> String {
+    let labels: Value = serde_json::from_str(
+        &fs::read_to_string(release_dir(&f.state, release).join(LABELS_FILE)).unwrap(),
+    )
+    .unwrap();
+    labels["services"]["web"]["labels"]["dev.ship.release"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unchanged_service_keeps_its_container() {
+    let f = fixture(None).await;
+    let revision = upload(&f, "app", &[]).await;
+    let body = json!({ "revision_id": revision.to_string() });
+    let first = deploy(&f, "app", "d1", body.clone()).await;
+    assert_eq!(first.phase, OperationPhase::Succeeded, "{first:?}");
+    let a = deployment_of(&f, "app", first.id).await.release_id.unwrap();
+    assert_eq!(Carried::read(&f.state, a), Carried::new(a));
+
+    // Pushed again unchanged (another revision of the same tree): a new
+    // release, whose files describe web exactly as it runs.
+    let again = upload(&f, "app", &[("notes.txt", "2")]).await;
+    let body = json!({ "revision_id": again.to_string() });
+    let second = deploy(&f, "app", "d2", body).await;
+    assert_eq!(second.phase, OperationPhase::Succeeded, "{second:?}");
+    let b = deployment_of(&f, "app", second.id)
+        .await
+        .release_id
+        .unwrap();
+    assert_ne!(a, b);
+    assert_eq!(
+        generated(&f, a)["services"]["web"]["image"],
+        generated(&f, b)["services"]["web"]["image"]
+    );
+    assert_eq!(web_release(&f, b), a.to_string());
+    assert_eq!(
+        Carried::read(&f.state, b),
+        Carried::with_kept(b, [("web".to_owned(), a)].into())
+    );
+    let said = messages(f.store(), second.id).await;
+    assert!(
+        said.contains(&format!(
+            "web is unchanged; its containers, from release {a}, are kept"
+        )),
+        "{said:?}"
+    );
+    // The image carries the shared release, never the new one.
+    let labels: Value = serde_json::from_str(
+        &fs::read_to_string(release_dir(&f.state, b).join(LABELS_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        labels["services"]["web"]["build"]["labels"]["dev.ship.release"],
+        a.to_string()
+    );
+    // The deployment view finds the kept container.
+    let view = get(&f, &format!("/api/v1/operations/{}/deployment", second.id)).await;
+    assert_eq!(view.status, 200, "{}", view.json);
+    assert_eq!(
+        view.json["services"][0]["status"], "running_unverified",
+        "{}",
+        view.json
+    );
+
+    // A config value on web: started anew under the new release.
+    let var = json!({ "name": "MODE", "value": "fast", "env": "development", "service": "web" });
+    let a2 = post(
+        &f,
+        "/api/v1/projects/app/vars",
+        Some("var-web"),
+        var.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(a2.status, 202, "{}", a2.json);
+    let set = finished(f.store(), a2.json["id"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(set.phase, OperationPhase::Succeeded, "{set:?}");
+    let body = json!({ "revision_id": again.to_string() });
+    let third = deploy(&f, "app", "d3", body).await;
+    assert_eq!(third.phase, OperationPhase::Succeeded, "{third:?}");
+    let c = deployment_of(&f, "app", third.id).await.release_id.unwrap();
+    assert_eq!(web_release(&f, c), c.to_string());
+    assert_eq!(Carried::read(&f.state, c), Carried::new(c));
+
+    // A published port changes the definition: started anew.
+    let port = free_port();
+    let body = json!({ "revision_id": again.to_string(), "port": port.to_string() });
+    let fourth = deploy(&f, "app", "d4", body).await;
+    assert_eq!(fourth.phase, OperationPhase::Succeeded, "{fourth:?}");
+    let d = deployment_of(&f, "app", fourth.id)
+        .await
+        .release_id
+        .unwrap();
+    assert_eq!(web_release(&f, d), d.to_string());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

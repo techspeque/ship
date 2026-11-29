@@ -1,0 +1,3 @@
+{"type":"event","operation_id":"op_01aryz6s41tsv4rrffq69g5fav","sequence":1,"phase":"deploying","event":"phase_started","message":"running `./manage.py migrate` in web (container ship_env_01aryz6s41tsv4rrffq69g5fav-web-1)","ts":"2026-01-02T03:04:05.000Z"}
+{"type":"event","operation_id":"op_01aryz6s41tsv4rrffq69g5fav","sequence":2,"phase":"deploying","event":"log","message":"Applying app.0001_initial... OK","ts":"2026-01-02T03:04:06.000Z"}
+{"type":"result","operation_id":"op_01aryz6s41tsv4rrffq69g5fav","status":"succeeded","failure":null,"project":{"id":"prj_01aryz6s41tsv4rrffq69g5fav","slug":"my-app"},"environment":{"id":"env_01aryz6s41tsv4rrffq69g5fav","name":"development"},"service":{"id":"svc_01aryz6s41tsv4rrffq69g5fav","name":"web"},"exit_code":0}

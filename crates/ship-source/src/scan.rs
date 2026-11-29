@@ -108,6 +108,7 @@ pub struct Skipped {
 pub struct Selection {
     root: PathBuf,
     entries: Vec<Entry>,
+    included: Vec<String>,
     excluded: Vec<Excluded>,
     skipped: Vec<Skipped>,
     file_count: u64,
@@ -124,6 +125,12 @@ impl Selection {
     /// subdirectory's; a parent always precedes its children.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// The paths the operator named (`Options::include`), normalised to
+    /// their `/`-joined relative form, in byte order.
+    pub fn included(&self) -> &[String] {
+        &self.included
     }
 
     /// Default exclusions that applied.
@@ -153,6 +160,7 @@ impl Selection {
             file_count: self.file_count,
             directory_count: self.entries.len() as u64 - self.file_count,
             total_bytes: self.total_bytes,
+            included: self.included.clone(),
             excluded: self.excluded.clone(),
             skipped: self.skipped.clone(),
         }
@@ -167,6 +175,8 @@ pub struct DryRunReport {
     pub file_count: u64,
     pub directory_count: u64,
     pub total_bytes: u64,
+    /// Paths sent because the operator named them.
+    pub included: Vec<String>,
     pub excluded: Vec<Excluded>,
     pub skipped: Vec<Skipped>,
 }
@@ -179,6 +189,12 @@ impl fmt::Display for DryRunReport {
             "  {} files, {} directories, {} bytes",
             self.file_count, self.directory_count, self.total_bytes
         )?;
+        if !self.included.is_empty() {
+            writeln!(f, "  Included by name:")?;
+            for p in &self.included {
+                writeln!(f, "    {p}")?;
+            }
+        }
         if self.excluded.is_empty() {
             writeln!(f, "  Excluded by default: none")?;
         } else {
@@ -518,6 +534,7 @@ pub fn scan(root: &Path, options: &Options) -> Result<Selection, ScanError> {
     Ok(Selection {
         root,
         entries,
+        included: includes.into_iter().collect(),
         excluded,
         skipped,
         file_count,

@@ -13,7 +13,7 @@ use ship_core::api::{
 };
 
 use crate::client::{self, ClientError};
-use crate::commands::{FAILURE, Output, USAGE, endpoint, fail, fetch, runtime, table};
+use crate::commands::{FAILURE, Output, ToArgs, USAGE, endpoint, fail, fetch, runtime, table};
 
 #[derive(Debug, clap::Args)]
 #[command(
@@ -32,6 +32,8 @@ pub struct StatusArgs {
     /// Give up after this many seconds, including the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -46,6 +48,8 @@ pub struct DeploymentsArgs {
     /// Give up after this many seconds, including the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -68,6 +72,8 @@ pub struct LogsArgs {
     /// including the ssh connection; lines then stream with no limit.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 /// A project slug, or the usage error.
@@ -103,7 +109,7 @@ pub fn status(args: StatusArgs) -> ExitCode {
         Err(code) => return code,
     };
     let path = format!("{}{}", status_path(&slug), env_query(args.env.as_deref()));
-    match fetch::<StatusView>(&path, args.timeout) {
+    match fetch::<StatusView>(&path, args.timeout, &args.to) {
         Ok(view) => {
             print!("{}", render_status(&view, args.output));
             ExitCode::SUCCESS
@@ -122,7 +128,7 @@ pub fn deployments(args: DeploymentsArgs) -> ExitCode {
         deployments_path(&slug),
         env_query(args.env.as_deref())
     );
-    match fetch::<DeploymentList>(&path, args.timeout) {
+    match fetch::<DeploymentList>(&path, args.timeout, &args.to) {
         Ok(list) => {
             print!("{}", render_deployments(&list, args.output));
             ExitCode::SUCCESS
@@ -171,6 +177,13 @@ pub(crate) fn render_status(view: &StatusView, output: Output) -> String {
              the services show what Docker runs\n\
              Recover:     {}\n",
             i.deployment_id, i.phase, i.command
+        ));
+    }
+    if let Some(r) = &view.recovery {
+        s.push_str(&format!(
+            "Recovery:    the daemon's own restart gave up (operation {}): {}\n\
+             Then:        {}\n",
+            r.operation_id, r.message, r.command
         ));
     }
     if view.services.is_empty() {
@@ -292,7 +305,7 @@ pub fn logs(args: LogsArgs) -> ExitCode {
             args.tail
         )
     );
-    let endpoint = match endpoint() {
+    let endpoint = match endpoint(&args.to) {
         Ok(e) => e,
         Err(code) => return code,
     };
@@ -370,12 +383,13 @@ mod tests {
     const STATUS: &str = include_str!("../tests/fixtures/status.json");
     const NEVER: &str = include_str!("../tests/fixtures/status-never-deployed.json");
     const INTERRUPTED: &str = include_str!("../tests/fixtures/status-interrupted.json");
+    const RECOVERY: &str = include_str!("../tests/fixtures/status-recovery-failed.json");
     const DEPLOYMENTS: &str = include_str!("../tests/fixtures/deployments.json");
     const LOGS: &str = include_str!("../tests/fixtures/logs.jsonl");
 
     #[test]
     fn json_is_the_fixture() {
-        for text in [STATUS, NEVER, INTERRUPTED] {
+        for text in [STATUS, NEVER, INTERRUPTED, RECOVERY] {
             let view: StatusView = serde_json::from_str(text).unwrap();
             assert_eq!(render_status(&view, Output::Json), text);
         }
@@ -444,6 +458,25 @@ mod tests {
         );
         let plain: StatusView = serde_json::from_str(STATUS).unwrap();
         assert!(!render_status(&plain, Output::Text).contains("Interrupted:"));
+    }
+
+    #[test]
+    fn status_text_says_what_the_daemons_restart_tried() {
+        let view: StatusView = serde_json::from_str(RECOVERY).unwrap();
+        let text = render_status(&view, Output::Text);
+        assert!(
+            text.contains(
+                "Recovery:    the daemon's own restart gave up (operation \
+                 op_01aryz6s41tsv4rrffq69g5faw): after Docker started the services while no \
+                 daemon was watching, the daemon restarted web in dependency order 3 times, \
+                 and they still fail (web: it is unhealthy); it does nothing more until it \
+                 starts again: fix the cause, then run `ship restart my-app`\n\
+                 Then:        ship restart my-app\n"
+            ),
+            "{text}"
+        );
+        let plain: StatusView = serde_json::from_str(STATUS).unwrap();
+        assert!(!render_status(&plain, Output::Text).contains("Recovery:"));
     }
 
     #[test]

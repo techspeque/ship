@@ -140,3 +140,32 @@ fn get_and_set_publish_address() {
         show(&out)
     );
 }
+
+#[test]
+fn recovery_restart_is_on_by_default_and_can_be_turned_off() {
+    let env = Env::new();
+    let daemon = Daemon::start(env.dir.path());
+    let socket = daemon.socket.display().to_string();
+    let out = env.run(&["target", "add", "here", "local", "--socket", &socket]);
+    assert!(out.status.success(), "{}", show(&out));
+
+    let out = env.run(&["settings", "get", "recovery.restart", "-o", "json"]);
+    assert!(out.status.success(), "{}", show(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({ "key": "recovery.restart", "value": "on", "updated_at": null })
+    );
+    let out = env.run(&["settings", "set", "recovery.restart", "off"]);
+    assert!(out.status.success(), "{}", show(&out));
+    assert_eq!(stdout(&out), "recovery.restart: off\n");
+    let out = env.run(&["settings", "get", "recovery.restart"]);
+    assert!(
+        stdout(&out).starts_with("recovery.restart: off (set "),
+        "{}",
+        show(&out)
+    );
+    // Neither on nor off: a usage error, nothing sent.
+    let out = env.run(&["settings", "set", "recovery.restart", "yes"]);
+    assert_eq!(out.status.code(), Some(2), "{}", show(&out));
+}

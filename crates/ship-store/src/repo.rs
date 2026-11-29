@@ -929,4 +929,24 @@ impl Store {
             .map(operation_from)
             .collect()
     }
+
+    /// The operations on `environment`, newest first.
+    pub async fn list_operations(
+        &self,
+        environment: EnvironmentId,
+    ) -> Result<Vec<Operation>, StoreError> {
+        // Built from a compile-time constant only; values are bound.
+        let sql = format!(
+            "SELECT {OPERATION_COLUMNS} FROM operation \
+             WHERE environment_id = ? ORDER BY created_at DESC, rowid DESC"
+        );
+        sqlx::query(AssertSqlSafe(sql))
+            .bind(environment.to_string())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(operation_from)
+            .collect()
+    }
 }

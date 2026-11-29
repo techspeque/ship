@@ -24,7 +24,7 @@ use ship_core::config::{check_name, check_secret_value, check_value};
 use ship_core::{OperationStatus, Slug};
 
 use crate::client::{self, Endpoint};
-use crate::commands::{FAILURE, Output, endpoint, fail, runtime};
+use crate::commands::{FAILURE, Output, ToArgs, endpoint, fail, runtime};
 
 /// Exit code for a usage error.
 const USAGE: u8 = 2;
@@ -46,6 +46,8 @@ pub struct ScopeArgs {
     /// Give up after this many seconds, including the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 impl ScopeArgs {
@@ -378,7 +380,7 @@ fn change(scope: &ScopeArgs, what: Change, set: bool, body: Vec<u8>, done: &str)
     };
     let (set_path, unset_path) = what.paths(&slug);
     let path = if set { set_path.clone() } else { unset_path };
-    let endpoint = match endpoint() {
+    let endpoint = match endpoint(&scope.to) {
         Ok(e) => e,
         Err(code) => return code,
     };
@@ -443,7 +445,7 @@ fn list(scope: &ScopeArgs, what: Change, output: Output) -> ExitCode {
         Err(code) => return code,
     };
     let path = format!("{}{}", what.paths(&slug).0, scope.query());
-    let endpoint = match endpoint() {
+    let endpoint = match endpoint(&scope.to) {
         Ok(e) => e,
         Err(code) => return code,
     };
@@ -551,6 +553,7 @@ mod tests {
             env: env.map(str::to_owned),
             service: service.map(str::to_owned),
             timeout: 30,
+            to: ToArgs::default(),
         };
         assert_eq!(scope(None, None).describe(), "project my-app");
         assert_eq!(

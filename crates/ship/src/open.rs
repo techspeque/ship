@@ -6,6 +6,8 @@
 //! exist).
 //!
 //! - local target: the daemon's own listener on port N (default 7180).
+//!   With `--to`, the named target's socket must answer `/healthz` first,
+//!   so an unrelated listener on N is never taken for that target.
 //! - ssh target: `ship open` listens on a free 127.0.0.1 port itself and
 //!   carries each connection over its own `ssh … HOST ship dial-stdio`
 //!   child to the daemon's unix socket on the host ([`forward::serve`]).
@@ -49,10 +51,12 @@ pub struct OpenArgs {
     /// the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: commands::ToArgs,
 }
 
 pub fn open(args: OpenArgs) -> ExitCode {
-    let endpoint = match commands::endpoint() {
+    let endpoint = match commands::endpoint(&args.to) {
         Ok(e) => e,
         Err(code) => return code,
     };
@@ -62,6 +66,22 @@ pub fn open(args: OpenArgs) -> ExitCode {
     };
     let code = rt.block_on(async {
         match &endpoint.target {
+            Target::Local { socket } if args.to.to.is_some() => {
+                // An explicitly named local target must answer on its own
+                // socket before its listener is probed.
+                let timeout = Duration::from_secs(args.timeout);
+                let probe = client::get(&endpoint.target, "/healthz", timeout).await;
+                if let Err(why) = probe.map_err(|e| e.to_string()).and_then(check_response) {
+                    return fail(
+                        format!(
+                            "the daemon on socket {} did not answer: {why}",
+                            socket.display()
+                        ),
+                        FAILURE,
+                    );
+                }
+                local(&args).await
+            }
             Target::Local { .. } => local(&args).await,
             Target::Ssh(ssh) => over_ssh(ssh, &args).await,
         }
