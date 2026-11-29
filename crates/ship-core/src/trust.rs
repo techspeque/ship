@@ -973,9 +973,11 @@ mod tests {
     #[test]
     fn a_reservation_of_all_devices_reads_all_and_a_number_is_unchanged() {
         let text = |count: Value| {
-            let e = one(json!({ "deploy": { "resources": { "reservations": { "devices": [
-                { "capabilities": ["gpu"], "driver": "nvidia", "count": count },
-            ]}}}}));
+            let e = one(
+                json!({ "deploy": { "resources": { "reservations": { "devices": [
+                    { "capabilities": ["gpu"], "driver": "nvidia", "count": count },
+                ]}}}}),
+            );
             assert_eq!(rules(&e), [Rule::Gpu]);
             e.items[0].text.clone()
         };
