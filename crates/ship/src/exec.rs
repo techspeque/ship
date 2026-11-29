@@ -22,7 +22,7 @@ use ship_core::{
 };
 
 use crate::client::{self, ClientError, Endpoint};
-use crate::commands::{Output, USAGE, endpoint, fail, runtime};
+use crate::commands::{Output, ToArgs, USAGE, endpoint, fail, runtime};
 use crate::exit;
 use crate::follow::{self, Halt};
 
@@ -57,6 +57,8 @@ pub struct ExecArgs {
     /// timeout.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
     /// The command and its arguments, after `--`. Passed to the command as
     /// they are: never to Docker, never through a shell.
     #[arg(last = true, required = true, value_name = "COMMAND")]
@@ -71,7 +73,7 @@ pub fn exec(args: ExecArgs) -> ExitCode {
     if let Some(why) = check_exec_command(&args.command) {
         return fail(why, USAGE);
     }
-    let endpoint = match endpoint() {
+    let endpoint = match endpoint(&args.to) {
         Ok(e) => e,
         Err(code) => return code,
     };

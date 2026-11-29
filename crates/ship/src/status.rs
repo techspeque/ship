@@ -13,7 +13,7 @@ use ship_core::api::{
 };
 
 use crate::client::{self, ClientError};
-use crate::commands::{FAILURE, Output, USAGE, endpoint, fail, fetch, runtime, table};
+use crate::commands::{FAILURE, Output, ToArgs, USAGE, endpoint, fail, fetch, runtime, table};
 
 #[derive(Debug, clap::Args)]
 #[command(
@@ -32,6 +32,8 @@ pub struct StatusArgs {
     /// Give up after this many seconds, including the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -46,6 +48,8 @@ pub struct DeploymentsArgs {
     /// Give up after this many seconds, including the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -68,6 +72,8 @@ pub struct LogsArgs {
     /// including the ssh connection; lines then stream with no limit.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 /// A project slug, or the usage error.
@@ -103,7 +109,7 @@ pub fn status(args: StatusArgs) -> ExitCode {
         Err(code) => return code,
     };
     let path = format!("{}{}", status_path(&slug), env_query(args.env.as_deref()));
-    match fetch::<StatusView>(&path, args.timeout) {
+    match fetch::<StatusView>(&path, args.timeout, &args.to) {
         Ok(view) => {
             print!("{}", render_status(&view, args.output));
             ExitCode::SUCCESS
@@ -122,7 +128,7 @@ pub fn deployments(args: DeploymentsArgs) -> ExitCode {
         deployments_path(&slug),
         env_query(args.env.as_deref())
     );
-    match fetch::<DeploymentList>(&path, args.timeout) {
+    match fetch::<DeploymentList>(&path, args.timeout, &args.to) {
         Ok(list) => {
             print!("{}", render_deployments(&list, args.output));
             ExitCode::SUCCESS
@@ -299,7 +305,7 @@ pub fn logs(args: LogsArgs) -> ExitCode {
             args.tail
         )
     );
-    let endpoint = match endpoint() {
+    let endpoint = match endpoint(&args.to) {
         Ok(e) => e,
         Err(code) => return code,
     };

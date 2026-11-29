@@ -57,6 +57,8 @@ pub struct ProjectsArgs {
     /// Give up after this many seconds, including the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -71,6 +73,8 @@ pub struct HostArgs {
     /// Give up after this many seconds, including the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: ToArgs,
 }
 
 #[derive(Debug, clap::Args)]
@@ -184,23 +188,45 @@ fn render_targets(cfg: &Config, output: Output) -> String {
     }
 }
 
-/// The endpoint commands talk to: the current target, or the local daemon
-/// at the default socket.
-pub(crate) fn endpoint() -> Result<Endpoint, ExitCode> {
-    let path = config::default_location().map_err(config_failure)?;
-    let cfg = Config::load(&path).map_err(config_failure)?;
-    match cfg.current().map_err(config_failure)? {
-        Some((name, target)) => Ok(Endpoint {
+/// `--to TARGET`: the target one command talks to instead of the current
+/// one. The current target is not changed.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct ToArgs {
+    /// Use this target instead of the current one.
+    #[arg(long, value_name = "TARGET")]
+    pub to: Option<String>,
+}
+
+/// The endpoint of `to`, or the current target's (the local daemon at the
+/// default socket when none is current). With `to`, the current target is
+/// not read. Every client command resolves its target here, push included.
+pub(crate) fn resolve(to: Option<&str>) -> Result<Endpoint, ConfigError> {
+    let path = config::default_location()?;
+    let cfg = Config::load(&path)?;
+    if let Some(name) = to {
+        return Ok(Endpoint {
+            name: Some(name.to_owned()),
+            target: cfg.named(name)?,
+        });
+    }
+    Ok(match cfg.current()? {
+        Some((name, target)) => Endpoint {
             name: Some(name.to_owned()),
             target,
-        }),
-        None => Ok(Endpoint {
+        },
+        None => Endpoint {
             name: None,
             target: Target::Local {
                 socket: PathBuf::from(DEFAULT_SOCKET),
             },
-        }),
-    }
+        },
+    })
+}
+
+/// The endpoint a command talks to ([`resolve`]); a bad target name or URL
+/// is usage, 2, any other config failure 1, the message already printed.
+pub(crate) fn endpoint(to: &ToArgs) -> Result<Endpoint, ExitCode> {
+    resolve(to.to.as_deref()).map_err(config_failure)
 }
 
 pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, ExitCode> {
@@ -210,13 +236,14 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, ExitCode> {
         .map_err(|e| fail(format!("cannot start the runtime: {e}"), FAILURE))
 }
 
-/// `GET path` from the current target as `T`; on failure the message is
+/// `GET path` from the target of `to` as `T`; on failure the message is
 /// already printed and the exit code returned.
 pub(crate) fn fetch<T: serde::de::DeserializeOwned>(
     path: &str,
     timeout_secs: u64,
+    to: &ToArgs,
 ) -> Result<T, ExitCode> {
-    let endpoint = endpoint()?;
+    let endpoint = endpoint(to)?;
     let rt = runtime()?;
     let timeout = Duration::from_secs(timeout_secs);
     let result: Result<T, ClientError> = rt.block_on(client::get_json(&endpoint, path, timeout));
@@ -226,7 +253,7 @@ pub(crate) fn fetch<T: serde::de::DeserializeOwned>(
 }
 
 pub fn projects(args: ProjectsArgs) -> ExitCode {
-    match fetch::<ProjectList>(PROJECTS_PATH, args.timeout) {
+    match fetch::<ProjectList>(PROJECTS_PATH, args.timeout, &args.to) {
         Ok(list) => {
             print!("{}", render_projects(&list, args.output));
             ExitCode::SUCCESS
@@ -238,7 +265,7 @@ pub fn projects(args: ProjectsArgs) -> ExitCode {
 /// Exit 0 whenever the daemon answered: Docker's status is reported, not
 /// judged.
 pub fn host(args: HostArgs) -> ExitCode {
-    match fetch::<HostInfo>(HOST_PATH, args.timeout) {
+    match fetch::<HostInfo>(HOST_PATH, args.timeout, &args.to) {
         Ok(info) => {
             print!("{}", render_host(&info, args.output, CLIENT_VERSION));
             ExitCode::SUCCESS

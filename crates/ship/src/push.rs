@@ -253,27 +253,7 @@ fn resolve_endpoint(to: Option<&str>) -> Result<Endpoint, ExitCode> {
         };
         failed(e, code)
     };
-    let path = crate::config::default_location().map_err(fail)?;
-    let cfg = crate::config::Config::load(&path).map_err(fail)?;
-    let Some(name) = to else {
-        return Ok(match cfg.current().map_err(fail)? {
-            Some((name, target)) => Endpoint {
-                name: Some(name.to_owned()),
-                target,
-            },
-            None => Endpoint {
-                name: None,
-                target: ship_net::Target::Local {
-                    socket: PathBuf::from(ship_net::DEFAULT_SOCKET),
-                },
-            },
-        });
-    };
-    let target = cfg.named(name).map_err(fail)?;
-    Ok(Endpoint {
-        name: Some(name.to_owned()),
-        target,
-    })
+    crate::commands::resolve(to).map_err(fail)
 }
 
 /// Packs `selection` into an unlinked temporary file at mode 0600, so its

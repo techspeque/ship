@@ -16,7 +16,7 @@ use ship_core::trust::ConfirmPolicy;
 use ship_core::{OperationStatus, Slug};
 
 use crate::client::{self, Endpoint};
-use crate::commands::{FAILURE, Output, endpoint, fail, runtime};
+use crate::commands::{FAILURE, Output, ToArgs, endpoint, fail, runtime};
 
 /// Exit code for a usage error.
 const USAGE: u8 = 2;
@@ -103,6 +103,8 @@ pub enum SettingsCommand {
         /// Give up after this many seconds, including the ssh connection.
         #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
         timeout: u64,
+        #[command(flatten)]
+        to: ToArgs,
     },
     /// Change a setting of the current target's daemon. Later deployments
     /// use it; nothing running moves.
@@ -123,6 +125,8 @@ pub enum SettingsCommand {
         /// Give up after this many seconds, including the ssh connection.
         #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
         timeout: u64,
+        #[command(flatten)]
+        to: ToArgs,
     },
 }
 
@@ -133,11 +137,13 @@ pub fn settings(command: SettingsCommand) -> ExitCode {
             project,
             output,
             timeout,
+            to,
         } => get(
             key,
             project.as_deref(),
             output,
             Duration::from_secs(timeout),
+            &to,
         ),
         SettingsCommand::Set {
             key,
@@ -145,12 +151,14 @@ pub fn settings(command: SettingsCommand) -> ExitCode {
             project,
             confirm,
             timeout,
+            to,
         } => set(
             key,
             &value,
             project.as_deref(),
             confirm,
             Duration::from_secs(timeout),
+            &to,
         ),
     }
 }
@@ -162,7 +170,13 @@ fn project_slug(project: Option<&str>) -> Result<Option<Slug>, ExitCode> {
         .transpose()
 }
 
-fn get(key: SettingKey, project: Option<&str>, output: Output, timeout: Duration) -> ExitCode {
+fn get(
+    key: SettingKey,
+    project: Option<&str>,
+    output: Output,
+    timeout: Duration,
+    to: &ToArgs,
+) -> ExitCode {
     let project = match project_slug(project) {
         Ok(p) => p,
         Err(code) => return code,
@@ -171,7 +185,7 @@ fn get(key: SettingKey, project: Option<&str>, output: Output, timeout: Duration
         Ok(p) => p,
         Err(why) => return fail(why, USAGE),
     };
-    let endpoint = match endpoint() {
+    let endpoint = match endpoint(to) {
         Ok(e) => e,
         Err(code) => return code,
     };
@@ -250,6 +264,7 @@ fn set(
     project: Option<&str>,
     confirm: bool,
     timeout: Duration,
+    to: &ToArgs,
 ) -> ExitCode {
     if let Err(why) = key.check(value) {
         return fail(why, USAGE);
@@ -273,7 +288,7 @@ fn set(
             );
         }
     }
-    let endpoint = match endpoint() {
+    let endpoint = match endpoint(to) {
         Ok(e) => e,
         Err(code) => return code,
     };

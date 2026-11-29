@@ -49,10 +49,12 @@ pub struct OpenArgs {
     /// the ssh connection.
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: u64,
+    #[command(flatten)]
+    to: commands::ToArgs,
 }
 
 pub fn open(args: OpenArgs) -> ExitCode {
-    let endpoint = match commands::endpoint() {
+    let endpoint = match commands::endpoint(&args.to) {
         Ok(e) => e,
         Err(code) => return code,
     };
