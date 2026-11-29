@@ -359,6 +359,9 @@ async fn docker_started_both(f: &Fixture, db: &Service, app: &Service, app_healt
 async fn a_dependent_docker_started_too_early_is_restarted_alone_in_order() {
     let (mut f, db, app) = fixture(quick()).await;
     docker_started_both(&f, &db, &app, "unhealthy").await;
+    let as_left: Value =
+        serde_json::from_str(&fs::read_to_string(f.fake.join("app.json")).unwrap()).unwrap();
+    let app_started = as_left["State"]["StartedAt"].as_str().unwrap().to_owned();
     // Once started again, after db: healthy.
     let healthy = json!({
         "Id": APP_ID,
@@ -386,13 +389,22 @@ async fn a_dependent_docker_started_too_early_is_restarted_alone_in_order() {
     assert_eq!(mutations.len(), 2, "{mutations:?}");
     assert!(mutations[0].ends_with("[stop][--][app]"), "{mutations:?}");
     assert!(mutations[1].ends_with("[start][--][app]"), "{mutations:?}");
-    // Said to be the daemon's, in its events and its audit event.
+    // Said to be the daemon's, in its events and its audit event; the
+    // cause names when Docker started the container (f-064).
     let events = f.store().events_after(ops[0].id, 0).await.unwrap();
+    let cause = events
+        .iter()
+        .find(|e| {
+            e.message
+                .starts_with("started by the daemon, not an operator")
+        })
+        .unwrap_or_else(|| panic!("{events:?}"));
     assert!(
-        events.iter().any(|e| e
+        cause
             .message
-            .starts_with("started by the daemon, not an operator")),
-        "{events:?}"
+            .contains(&format!("Docker started app (started at {app_started})")),
+        "{}",
+        cause.message
     );
     let audit = f.store().list_audit_events().await.unwrap();
     let ours: Vec<_> = audit.iter().filter(|a| a.action == RECOVER_KIND).collect();

@@ -488,7 +488,7 @@ async fn recover(
              watching this environment (last watched {mark}), before what they depend on was \
              ready, and they are failing; restarting them in dependency order on release \
              {release}, attempt {attempts} of {}",
-            join(a.restart.iter()),
+            started(&a.restart, &containers),
             settings.attempts
         );
         if attempts == 1 {
@@ -578,6 +578,23 @@ fn gave_up(
             crate::status::restart_command(project, env)
         ),
     )
+}
+
+/// The services with when Docker started each of their containers, as the
+/// cause event records them (f-064): `app (started at T1, T2)`.
+fn started(names: &[String], containers: &[ContainerObservation]) -> String {
+    names
+        .iter()
+        .map(|name| {
+            let at: Vec<String> = containers
+                .iter()
+                .filter(|c| c.compose_service.as_deref() == Some(name.as_str()))
+                .filter_map(|c| c.started_at.map(|t| t.to_string()))
+                .collect();
+            format!("{name} (started at {})", at.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn join<'a>(names: impl Iterator<Item = &'a String>) -> String {
