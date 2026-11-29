@@ -742,3 +742,12 @@ findings:
       status: open
       cycle: 1
       file: crates/ship-daemon/src/lib.rs
+    - id: f-064
+      date: "2026-11-29"
+      slice: feat-0004
+      severity: P3
+      category: protocol
+      finding: crates/ship-daemon/src/boot.rs:479 — The recovery cause event records service names and the watched mark but never the containers StartedAt timestamps, contrary to the brief’s recording contract. Persist the triggering containers start times in the daemon-cause event and assert that evidence in the recovery event test.
+      status: open
+      cycle: 1
+      file: crates/ship-daemon/src/boot.rs
