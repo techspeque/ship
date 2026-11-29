@@ -694,9 +694,12 @@ findings:
       severity: P1
       category: security
       finding: 'crates/ship-daemon/src/compose_import.rs:199 — The new secret check examines only build, so image: app:${DB_PASSWORD} alongside build: . passes validation and sends the secret-bearing image reference to docker image inspect argv at line 646. A targeted fake-Docker reproduction succeeded and captured the planted secret in argv, violating brief DoD 3. Prevent secret-bearing image references from reaching argv or persisted/API release image metadata, and add a regression test.'
-      status: open
+      status: resolved
+      resolved_by: 'commit 6b3aec266d64; test a_secret_interpolated_into_an_image_reference_is_rejected; 6b3aec2: validation rejects secret-bearing image references before image inspection or release metadata creation.'
       cycle: 1
       file: crates/ship-daemon/src/compose_import.rs
+      commit: 6b3aec266d6412352fbeadcf80e917bd2a7284b4
+      evidence: test a_secret_interpolated_into_an_image_reference_is_rejected
     - id: f-060
       date: "2026-11-29"
       slice: fix-0012
