@@ -1266,3 +1266,44 @@ services:
     let env = environment(&f, "app").await;
     assert!(f.store().list_deployments(env.id).await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_interpolated_into_a_volume_is_rejected_and_saved_nowhere() {
+    let f = fixture().await;
+    let source = "\
+services:
+  web:
+    image: nginx
+    volumes:
+      - ./conf:/${DB_PASSWORD}
+";
+    let files = [("compose.yaml", source), ("conf/a", "a\n")];
+    let rev = upload(&f, "app", &files).await;
+    set_entry(&f, "secrets", "DB_PASSWORD", SECRET, true, "s1").await;
+    let model = json!({ "name": "x", "services": { "web": {
+        "image": "nginx",
+        "volumes": [{ "type": "bind", "source": "@SNAP@/conf",
+                      "target": format!("/{SECRET}"), "bind": {} }],
+    }}});
+    f.config(rev, &model).await;
+    let op = deploy_revision(&f, "app", "d1", rev, true).await;
+    assert_failed(&op, "compose_rejected", OperationPhase::Validating);
+    let why = op.failure_message.clone().unwrap_or_default();
+    assert!(why.contains("services.web.volumes"), "{why}");
+    assert!(why.contains("secret DB_PASSWORD"), "{why}");
+    assert!(!why.contains(SECRET), "{why}");
+    assert_eq!(f.count("up"), 0);
+    let mut saved = Vec::new();
+    files_under(&f.state, &mut saved);
+    for path in saved {
+        let text = String::from_utf8_lossy(&fs::read(&path).unwrap_or_default()).into_owned();
+        if path
+            .extension()
+            .is_some_and(|e| e == "yaml" || e == "yml" || e == "json")
+        {
+            assert!(!text.contains(SECRET), "{}", path.display());
+        }
+    }
+    let env = environment(&f, "app").await;
+    assert!(f.store().list_deployments(env.id).await.unwrap().is_empty());
+}

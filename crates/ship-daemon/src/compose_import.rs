@@ -196,10 +196,18 @@ pub(crate) async fn check(
     }
     // A secret interpolated into a build would be baked into the image or
     // its history (ADR-0009 rule 5); into an image reference it would reach
-    // docker's argv and the release's recorded images (ADR-0008 rule 7).
-    const SECRET_FREE: [(&str, &str); 2] = [
+    // docker's argv and the release's recorded images; into a volume it
+    // would reach the override Ship saves with the release (ADR-0008 rule 7).
+    const SECRET_FREE: [(&str, &str); 3] = [
         ("build", "a build, where the image would keep it"),
-        ("image", "an image reference, which Ship passes to docker and records"),
+        (
+            "image",
+            "an image reference, which Ship passes to docker and records",
+        ),
+        (
+            "volumes",
+            "a volume, whose paths Ship saves with the release",
+        ),
     ];
     for name in &services {
         for (field, why) in SECRET_FREE {
