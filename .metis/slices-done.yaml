@@ -575,3 +575,17 @@ slices:
       review_cycles: 1
       notes: 'Gate advisory A-1 (.metis/briefs/phase-1-gate.md, run 1): a push with no source change records a new release and recreates every container; the stand-in MySQL restarted on a no-change push. It follows from the per-release image tag and Compose file accepted in ws-1.7 and ws-1.8. The Human asked on 2026-11-28 for this to be fixed in Phase 1. Wanted outcome (the session''s reading, not the Human''s wording): a service whose image content and effective configuration are unchanged is not recreated by a push or redeploy; services that did change are. A release may still be recorded. How (stable tag by image id, digest comparison, per-service config hash, or another way) is for the brief; say what the choice does to rollback and history. If the fix needs an accepted ADR changed, stop and ask. Tests against a real Docker Engine: a no-change push of a two-service Compose project leaves both container ids and start times unchanged; changing one service recreates only that one; the Dockerfile path likewise.'
       created: "2026-11-28"
+    - id: feat-0002
+      title: A one-off command in a project service, for migrations
+      type: feat
+      priority: p2
+      risk: medium
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.12: Lifecycle commands'
+      coded: true
+      reviewed: true
+      review_cycles: 1
+      notes: 'Gate advisory A-3 (.metis/briefs/phase-1-gate.md, run 1): Phase 1 has no Ship command for a one-off command such as a migration; the Dockerfile project needed docker exec once on the host. The Human asked on 2026-11-28 for this to be taken into Phase 1. Add a command that runs one command in a running service of a project, through the daemon, over every transport, non-interactive (no TTY), with the command output streamed and its exit code returned; name, exact shape, exit codes and -o json form are for the brief and must fit docs/contracts/cli-json.md (a new fixture written first). It is an operation like the others: recorded, visible in history, and only for members of the ship group. No secret value in its record. Out of scope: interactive shells, running in a new container.'
+      created: "2026-11-28"
