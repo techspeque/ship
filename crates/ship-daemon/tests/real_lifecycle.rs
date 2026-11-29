@@ -1,7 +1,8 @@
 //! `ship restart PROJECT` against the real Docker Engine (fix-0015): an
 //! app that depends on a database with `condition: service_healthy` is
 //! started only once the database is healthy, and a database that never
-//! becomes healthy fails the restart naming it. Ignored by `make verify`;
+//! becomes healthy fails the restart, and a start after a stop, naming it.
+//! Ignored by `make verify`;
 //! CI's `docker` job runs it with `--ignored`.
 //!
 //! `db` drops its readiness file when it is stopped and writes it 3 s after
@@ -202,6 +203,24 @@ async fn restart_starts_a_dependent_only_once_its_dependency_is_healthy() {
     // app is left stopped.
     docker(&["exec", &db, "touch", "/shared/broken"]);
     let op = d.post("/api/v1/projects/app/restart", "broken", None).await;
+    assert_eq!(op.phase, OperationPhase::Failed, "{op:?}");
+    assert_eq!(op.failure_code.as_deref(), Some("health_check_failed"));
+    let message = op.failure_message.as_deref().unwrap();
+    assert!(
+        message.starts_with("db did not meet service_healthy"),
+        "{message}"
+    );
+    assert!(message.contains("so app did not start"), "{message}");
+    assert_eq!(
+        docker(&["inspect", "--format", "{{.State.Running}}", &app]),
+        "false"
+    );
+
+    // Stopped and started again, the same never-healthy db fails the
+    // start naming it, and app is left stopped.
+    let op = d.post("/api/v1/projects/app/stop", "stop", None).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+    let op = d.post("/api/v1/projects/app/start", "start", None).await;
     assert_eq!(op.phase, OperationPhase::Failed, "{op:?}");
     assert_eq!(op.failure_code.as_deref(), Some("health_check_failed"));
     let message = op.failure_message.as_deref().unwrap();
