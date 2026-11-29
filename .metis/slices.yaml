@@ -10,7 +10,7 @@ slices:
       plan: .metis/plans/phase-1-plan.md
       plan_section: 'Workstream 1.7: Dockerfile deployment'
       coded: true
-      reviewed: false
+      reviewed: true
       review_cycles: 1
       notes: 'Gate advisory A-1 (.metis/briefs/phase-1-gate.md, run 1): a push with no source change records a new release and recreates every container; the stand-in MySQL restarted on a no-change push. It follows from the per-release image tag and Compose file accepted in ws-1.7 and ws-1.8. The Human asked on 2026-11-28 for this to be fixed in Phase 1. Wanted outcome (the session''s reading, not the Human''s wording): a service whose image content and effective configuration are unchanged is not recreated by a push or redeploy; services that did change are. A release may still be recorded. How (stable tag by image id, digest comparison, per-service config hash, or another way) is for the brief; say what the choice does to rollback and history. If the fix needs an accepted ADR changed, stop and ask. Tests against a real Docker Engine: a no-change push of a two-service Compose project leaves both container ids and start times unchanged; changing one service recreates only that one; the Dockerfile path likewise.'
       created: "2026-11-28"
