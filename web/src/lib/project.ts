@@ -85,6 +85,15 @@ export interface InterruptionSummary {
   command: string;
 }
 
+/** The daemon's own restart after a boot, which gave up. */
+export interface RecoverySummary {
+  operationId: string;
+  /** What it tried and found, as the API sends it. */
+  message: string;
+  /** The command to run once the cause is fixed, as the API sends it. */
+  command: string;
+}
+
 export interface StatusPage {
   project: string;
   environment: string;
@@ -92,16 +101,20 @@ export interface StatusPage {
   desired: string;
   lastDeployment: LastDeploymentSummary | null;
   interruption: InterruptionSummary | null;
+  recovery: RecoverySummary | null;
   services: ServiceRow[];
 }
 
 export function statusPage(s: StatusView): StatusPage {
   const d = s.last_deployment;
   const i = s.interruption;
+  const r = s.recovery;
   return {
     project: s.project.slug,
     environment: s.environment.name,
     desired: s.environment.desired_state,
+    recovery:
+      r === null ? null : { operationId: r.operation_id, message: r.message, command: r.command },
     interruption:
       i === null
         ? null

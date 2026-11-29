@@ -10,5 +10,6 @@
   },
   "last_deployment": null,
   "interruption": null,
+  "recovery": null,
   "services": []
 }

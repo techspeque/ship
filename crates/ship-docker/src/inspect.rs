@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use ship_core::{ContainerState, HealthCheck, Observation};
+use ship_core::{ContainerState, HealthCheck, Observation, Timestamp};
 
 use crate::argv::{container_ids, container_inspect};
 use crate::error::DockerError;
@@ -27,6 +27,9 @@ pub struct ContainerObservation {
     pub observation: Observation,
     /// How many times Docker has restarted it under its restart policy.
     pub restart_count: u64,
+    /// When its process last started (`State.StartedAt`, to the
+    /// millisecond); `None` when it never started or Docker gave no time.
+    pub started_at: Option<Timestamp>,
 }
 
 /// The containers carrying Ship's labels for `selector`: listed by label
@@ -276,6 +279,10 @@ fn parse_container(
         .get("RestartCount")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let started_at = state
+        .get("StartedAt")
+        .and_then(Value::as_str)
+        .and_then(docker_time);
     Ok(ContainerObservation {
         id,
         name,
@@ -287,7 +294,21 @@ fn parse_container(
             oom_killed,
         },
         restart_count,
+        started_at,
     })
+}
+
+/// Docker's RFC 3339 UTC time (`2026-11-29T01:02:03.123456789Z`, any
+/// number of fraction digits) to the millisecond; `None` for anything else
+/// and for Docker's zero time (`0001-01-01T00:00:00Z`), before the epoch.
+fn docker_time(text: &str) -> Option<Timestamp> {
+    let body = text.strip_suffix('Z')?;
+    let (seconds, fraction) = body.split_once('.').unwrap_or((body, ""));
+    if seconds.len() != 19 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let millis: String = fraction.chars().chain("000".chars()).take(3).collect();
+    format!("{seconds}.{millis}Z").parse().ok()
 }
 
 #[cfg(test)]
@@ -408,6 +429,28 @@ mod tests {
         assert_eq!(got.name, "ship_env-web-1");
         assert_eq!(got.compose_service.as_deref(), Some("web"));
         assert_eq!(got.labels.service, Some(ids().2));
+        assert_eq!(got.started_at, None);
+    }
+
+    #[test]
+    fn start_time_is_read_to_the_millisecond() {
+        let at = |s: &str| Some(s.parse::<Timestamp>().unwrap());
+        let got = observe_one(json!({"Status": "running",
+            "StartedAt": "2026-11-29T01:02:03.123456789Z"}));
+        assert_eq!(got.started_at, at("2026-11-29T01:02:03.123Z"));
+        let got = observe_one(json!({"Status": "running", "StartedAt": "2026-11-29T01:02:03Z"}));
+        assert_eq!(got.started_at, at("2026-11-29T01:02:03.000Z"));
+        let got = observe_one(json!({"Status": "running", "StartedAt": "2026-11-29T01:02:03.5Z"}));
+        assert_eq!(got.started_at, at("2026-11-29T01:02:03.500Z"));
+        for never in [
+            "0001-01-01T00:00:00Z",
+            "",
+            "yesterday",
+            "2026-11-29T01:02:03+01:00",
+        ] {
+            let got = observe_one(json!({"Status": "created", "StartedAt": never}));
+            assert_eq!(got.started_at, None, "{never}");
+        }
     }
 
     #[test]

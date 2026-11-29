@@ -117,6 +117,51 @@ environment was being recreated after `ship remove`, it is `ship push
 --recreate`. Ship does not do this by itself: it never reconciles at start
 (ADR-0006 rule 11).
 
+## After a host reboot
+
+At boot systemd starts Docker, and Docker starts every container that has
+a restart policy, all at once: Compose's `depends_on` plays no part. A
+service whose start-up needs its database can come up before the database
+is ready and stay unhealthy. When the daemon starts it looks for exactly
+that, and is the one exception to "no Docker action at start" (ADR-0006
+rule 11):
+
+- it acts only on containers that started after the daemon last watched
+  their environment (its last observation, or the end of its latest
+  operation). An ordinary `systemctl restart ship` finds none, so a daemon
+  restart never restarts anything; a restart of the Docker Engine with the
+  daemon down counts as a boot;
+- it waits, up to three minutes, for what Docker is still starting, then
+  takes a service desired running that has a `depends_on` entry, is failing
+  (unhealthy, exited non-zero or dead) and whose dependencies are desired
+  running and meet their condition now;
+- it restarts only those services, as one `recover` operation on the
+  environment: `compose stop`, then `compose start`, which waits for each
+  dependency's condition. The release, the images and desired state do not
+  change; nothing is built; containers without Ship's labels are never
+  touched;
+- it does nothing while a deployment is interrupted (`ship status` names
+  `ship redeploy` then), while Docker does not answer, for an environment or
+  service stopped through Ship, or for a service with no health check that
+  keeps running;
+- it tries three times, 15 seconds apart. If the service still fails, the
+  operation fails `health_check_failed` and `ship status` prints
+
+  ```
+  Recovery:    the daemon's own restart gave up (operation op_…): …
+  Then:        ship restart PROJECT
+  ```
+
+  until another operation on the environment ends.
+
+The operation's first event and an audit event (actor `daemon`) say the
+daemon started it. To leave services as Docker started them:
+
+```sh
+ship settings set recovery.restart off                 # every project
+ship settings set recovery.restart off --project P     # one project
+```
+
 ## Uninstall
 
 ```sh

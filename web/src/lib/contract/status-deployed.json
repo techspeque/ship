@@ -18,6 +18,7 @@
     "ended_at": "2026-01-02T03:04:45.000Z"
   },
   "interruption": null,
+  "recovery": null,
   "services": [
     {
       "id": "svc_01aryz6s41tsv4rrffq69g5fav",

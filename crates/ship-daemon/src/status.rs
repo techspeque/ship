@@ -6,14 +6,15 @@ use std::path::Path;
 
 use ship_core::api::{
     DeploymentFailureView, DeploymentList, DeploymentView, EndpointView, EnvironmentView,
-    InterruptionView, LastDeploymentView, ProjectRef, ServiceStatusView, StatusView,
+    InterruptionView, LastDeploymentView, ProjectRef, RECOVER_KIND, RecoveryView,
+    ServiceStatusView, StatusView,
 };
 use ship_core::{
     ApiError, DeploymentAction, DeploymentResult, DesiredState, EnvironmentSummary, ErrorCode,
     OperationPhase, ProjectList, ProjectSummary, ReceivedCode, RouteStatus, ServiceStatus,
 };
 use ship_docker::Runner;
-use ship_store::{Deployment, Environment, Project, Store, StoreError};
+use ship_store::{Deployment, Environment, Operation, Project, Store, StoreError};
 
 use crate::observe::observe;
 
@@ -98,6 +99,40 @@ pub async fn interruption(
     Ok(None)
 }
 
+/// The command that restarts `environment` of `project` in dependency
+/// order: `ship restart PROJECT`, with `--env` outside `development`.
+pub fn restart_command(project: &Project, environment: &Environment) -> String {
+    if environment.name.as_str() == ship_store::DEVELOPMENT {
+        format!("ship restart {}", project.slug)
+    } else {
+        format!(
+            "ship restart {} --env {}",
+            project.slug,
+            environment.name.as_str()
+        )
+    }
+}
+
+/// The daemon's restart after a boot that gave up, if `operations` (the
+/// environment's, newest first) end with one: the newest that ended is a
+/// failed `recover` ([`crate::boot`]). Any later operation that ended
+/// settles it.
+pub fn recovery(
+    project: &Project,
+    environment: &Environment,
+    operations: &[Operation],
+) -> Option<RecoveryView> {
+    let latest = operations.iter().find(|o| o.phase.is_terminal())?;
+    if latest.kind != RECOVER_KIND || latest.phase != OperationPhase::Failed {
+        return None;
+    }
+    Some(RecoveryView {
+        operation_id: latest.id,
+        message: latest.failure_message.clone().unwrap_or_default(),
+        command: restart_command(project, environment),
+    })
+}
+
 /// The status of `environment` of `project`: its services observed now
 /// (and recorded), each with the endpoints of its confirmed routes that
 /// answer now and whether its config is stale.
@@ -119,6 +154,11 @@ pub async fn status_view(
         ended_at: d.ended_at,
     });
     let interruption = interruption(store, project, environment, &deployments).await?;
+    let recovery = recovery(
+        project,
+        environment,
+        &store.list_operations(environment.id).await?,
+    );
     let observed = observe(store, docker, environment).await?;
     let stale = crate::config::stale_services(store, state_dir, environment).await?;
     let routes = store.list_routes(environment.id).await?;
@@ -166,6 +206,7 @@ pub async fn status_view(
         },
         last_deployment,
         interruption,
+        recovery,
         services,
     })
 }
@@ -383,6 +424,64 @@ mod tests {
             ),
             "ship push --project app --recreate"
         );
+    }
+
+    fn operation(n: u128, kind: &str, phase: OperationPhase) -> Operation {
+        Operation {
+            id: OperationId::from_parts(1, n).unwrap(),
+            idempotency_key: format!("k{n}"),
+            kind: kind.to_owned(),
+            environment_id: Some(EnvironmentId::from_parts(1, 1).unwrap()),
+            phase,
+            status: ship_core::OperationStatus::Running,
+            failure_code: None,
+            failure_message: (phase == OperationPhase::Failed).then(|| "gave up".to_owned()),
+            failure_phase: None,
+            log_cursor: 0,
+            created_at: Timestamp::from_unix_millis(0).unwrap(),
+            updated_at: Timestamp::from_unix_millis(0).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_recover_that_gave_up_is_reported_until_another_operation_ends() {
+        use OperationPhase::*;
+        let project = Project {
+            id: ship_core::ProjectId::from_parts(1, 1).unwrap(),
+            slug: ship_core::Slug::parse("app").unwrap(),
+            created_at: Timestamp::from_unix_millis(0).unwrap(),
+        };
+        let env = |name: &str| Environment {
+            id: EnvironmentId::from_parts(1, 1).unwrap(),
+            project_id: project.id,
+            name: ship_core::Slug::parse(name).unwrap(),
+            desired_state: DesiredState::Running,
+            recovery_policy: ship_core::RecoveryPolicy::ObserveOnly,
+            created_at: Timestamp::from_unix_millis(0).unwrap(),
+        };
+        let dev = env("development");
+        assert_eq!(recovery(&project, &dev, &[]), None);
+        // Newest first: a running operation does not settle it.
+        let gave_up = [
+            operation(3, "restart", Deploying),
+            operation(2, RECOVER_KIND, Failed),
+            operation(1, "push", Succeeded),
+        ];
+        let got = recovery(&project, &dev, &gave_up).unwrap();
+        assert_eq!(got.operation_id, gave_up[1].id);
+        assert_eq!(got.message, "gave up");
+        assert_eq!(got.command, "ship restart app");
+        let staging = recovery(&project, &env("staging"), &gave_up).unwrap();
+        assert_eq!(staging.command, "ship restart app --env staging");
+        // One that ended after it settles it, whatever its result.
+        let settled = [
+            operation(3, "restart", Failed),
+            operation(2, RECOVER_KIND, Failed),
+        ];
+        assert_eq!(recovery(&project, &dev, &settled), None);
+        // A recover that worked is not reported.
+        let worked = [operation(2, RECOVER_KIND, Succeeded)];
+        assert_eq!(recovery(&project, &dev, &worked), None);
     }
 
     #[test]

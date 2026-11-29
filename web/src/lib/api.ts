@@ -186,12 +186,24 @@ export interface InterruptionView {
   command: string;
 }
 
+/**
+ * `ship_core::api::RecoveryView`: the daemon's own restart, after Docker
+ * started the services while no daemon was watching, that gave up.
+ */
+export interface RecoveryView {
+  operation_id: string;
+  message: string;
+  command: string;
+}
+
 export interface StatusView {
   project: ProjectRef;
   environment: EnvironmentView;
   last_deployment: LastDeploymentView | null;
   /** `null` unless a deployment was interrupted part-way. */
   interruption: InterruptionView | null;
+  /** `null` unless the daemon's own restart after a boot gave up. */
+  recovery: RecoveryView | null;
   services: ServiceStatusView[];
 }
 
@@ -419,6 +431,9 @@ const isInterruption: Check = (v) =>
     command: isString,
   });
 
+const isRecovery: Check = (v) =>
+  exact(v, { operation_id: isString, message: isString, command: isString });
+
 const isServiceStatusView: Check = (v) =>
   exact(v, {
     id: isString,
@@ -438,6 +453,7 @@ export function isStatusView(v: unknown): v is StatusView {
     environment: (e) => exact(e, { id: isString, name: isString, desired_state: isDesiredState }),
     last_deployment: nullable(isLastDeployment),
     interruption: nullable(isInterruption),
+    recovery: nullable(isRecovery),
     services: arrayOf(isServiceStatusView),
   });
 }

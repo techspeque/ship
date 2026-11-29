@@ -173,6 +173,13 @@ pub(crate) fn render_status(view: &StatusView, output: Output) -> String {
             i.deployment_id, i.phase, i.command
         ));
     }
+    if let Some(r) = &view.recovery {
+        s.push_str(&format!(
+            "Recovery:    the daemon's own restart gave up (operation {}): {}\n\
+             Then:        {}\n",
+            r.operation_id, r.message, r.command
+        ));
+    }
     if view.services.is_empty() {
         s.push_str("Services:    none\n");
         return s;
@@ -370,12 +377,13 @@ mod tests {
     const STATUS: &str = include_str!("../tests/fixtures/status.json");
     const NEVER: &str = include_str!("../tests/fixtures/status-never-deployed.json");
     const INTERRUPTED: &str = include_str!("../tests/fixtures/status-interrupted.json");
+    const RECOVERY: &str = include_str!("../tests/fixtures/status-recovery-failed.json");
     const DEPLOYMENTS: &str = include_str!("../tests/fixtures/deployments.json");
     const LOGS: &str = include_str!("../tests/fixtures/logs.jsonl");
 
     #[test]
     fn json_is_the_fixture() {
-        for text in [STATUS, NEVER, INTERRUPTED] {
+        for text in [STATUS, NEVER, INTERRUPTED, RECOVERY] {
             let view: StatusView = serde_json::from_str(text).unwrap();
             assert_eq!(render_status(&view, Output::Json), text);
         }
@@ -444,6 +452,25 @@ mod tests {
         );
         let plain: StatusView = serde_json::from_str(STATUS).unwrap();
         assert!(!render_status(&plain, Output::Text).contains("Interrupted:"));
+    }
+
+    #[test]
+    fn status_text_says_what_the_daemons_restart_tried() {
+        let view: StatusView = serde_json::from_str(RECOVERY).unwrap();
+        let text = render_status(&view, Output::Text);
+        assert!(
+            text.contains(
+                "Recovery:    the daemon's own restart gave up (operation \
+                 op_01aryz6s41tsv4rrffq69g5faw): after Docker started the services while no \
+                 daemon was watching, the daemon restarted web in dependency order 3 times, \
+                 and they still fail (web: it is unhealthy); it does nothing more until it \
+                 starts again: fix the cause, then run `ship restart my-app`\n\
+                 Then:        ship restart my-app\n"
+            ),
+            "{text}"
+        );
+        let plain: StatusView = serde_json::from_str(STATUS).unwrap();
+        assert!(!render_status(&plain, Output::Text).contains("Recovery:"));
     }
 
     #[test]

@@ -216,7 +216,7 @@ async fn audit(
 
 /// The deployment serving now: the latest that succeeded, if it is a
 /// deploy (a removal serves nothing).
-fn serving(history: &[Deployment]) -> Option<&Deployment> {
+pub(crate) fn serving(history: &[Deployment]) -> Option<&Deployment> {
     history
         .iter()
         .find(|x| x.result == Some(DeploymentResult::Succeeded))
@@ -232,7 +232,7 @@ fn nothing_deployed() -> JobFailure {
 
 /// A Compose step on the environment's project.
 #[derive(Debug, Clone, Copy)]
-enum Step {
+pub(crate) enum Step {
     Start,
     Stop,
     Restart,
@@ -241,7 +241,7 @@ enum Step {
 
 /// Runs `step` for `services` (every one when empty) with its output in
 /// the operation's log; a failure is the operation's, naming `what`.
-async fn step(
+pub(crate) async fn step(
     ctx: &Context,
     d: &Deployer,
     project: &ComposeProject,
@@ -492,7 +492,7 @@ async fn dependencies(
 /// When it fails and a dependency's condition is not met, the failure is
 /// `health_check_failed` naming that dependency, what it held back, and
 /// what is running and what is not; what did start is left running.
-async fn start_in_order(
+pub(crate) async fn start_in_order(
     ctx: &Context,
     d: &Deployer,
     env: &Environment,
@@ -579,7 +579,7 @@ fn unmet_dependency(
 }
 
 /// Whether `observed` meets a `depends_on` condition, as Compose checks it.
-fn condition_met(condition: &str, observed: Option<&Observation>) -> bool {
+pub(crate) fn condition_met(condition: &str, observed: Option<&Observation>) -> bool {
     let Some(Observation::Reachable {
         container, health, ..
     }) = observed
@@ -596,7 +596,7 @@ fn condition_met(condition: &str, observed: Option<&Observation>) -> bool {
 }
 
 /// A dependency's state in words, for a failure message.
-fn describe(observed: Option<&Observation>) -> String {
+pub(crate) fn describe(observed: Option<&Observation>) -> String {
     match observed {
         None => "it has no container".to_owned(),
         Some(Observation::DockerUnreachable) => "Docker did not answer".to_owned(),

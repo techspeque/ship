@@ -572,6 +572,9 @@ async fn docker_unreachable_makes_every_service_unknown_and_changes_nothing() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // The start's check of what Docker started (feat-0004) reads too; it
+    // ends before the counting starts.
+    f.running.boot_checked().await;
     let deployments_before = f.store().list_deployments(s.env.id).await.unwrap();
     let routes_before = f.store().list_routes(s.env.id).await.unwrap();
     // The Engine goes away and the log starts again, so it holds exactly

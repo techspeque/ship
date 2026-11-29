@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use clap::{Subcommand, ValueEnum};
 use ship_core::api::{
     COMPOSE_CONFIRM_KEY, IDEMPOTENCY_KEY_HEADER, OperationView, PUBLISH_ADDRESS_KEY,
-    SetSettingRequest, SettingView, operation_path, project_setting_path, setting_path,
+    RECOVERY_RESTART_KEY, SetSettingRequest, SettingView, operation_path, project_setting_path,
+    setting_path,
 };
 use ship_core::deploy::PublishAddress;
 use ship_core::trust::ConfirmPolicy;
@@ -37,6 +38,12 @@ pub enum SettingKey {
     /// one project.
     #[value(name = "compose.confirm")]
     ComposeConfirm,
+    /// Whether the daemon, when it starts, restarts in dependency order a
+    /// service Docker started before its dependency was ready while no
+    /// daemon was watching (`on`, the default) or leaves it (`off`), for
+    /// the host or, with --project, one project.
+    #[value(name = "recovery.restart")]
+    RecoveryRestart,
 }
 
 impl SettingKey {
@@ -44,6 +51,7 @@ impl SettingKey {
         match self {
             SettingKey::PublishAddress => PUBLISH_ADDRESS_KEY,
             SettingKey::ComposeConfirm => COMPOSE_CONFIRM_KEY,
+            SettingKey::RecoveryRestart => RECOVERY_RESTART_KEY,
         }
     }
 
@@ -52,7 +60,9 @@ impl SettingKey {
     fn path(self, project: Option<&Slug>) -> Result<String, String> {
         match (self, project) {
             (_, None) => Ok(setting_path(self.as_str())),
-            (SettingKey::ComposeConfirm, Some(p)) => Ok(project_setting_path(p, self.as_str())),
+            (SettingKey::ComposeConfirm | SettingKey::RecoveryRestart, Some(p)) => {
+                Ok(project_setting_path(p, self.as_str()))
+            }
             (SettingKey::PublishAddress, Some(_)) => Err(format!(
                 "{} is a host setting; --project does not apply",
                 self.as_str()
@@ -71,6 +81,10 @@ impl SettingKey {
                 .parse::<ConfirmPolicy>()
                 .map(|_| ())
                 .map_err(|_| "compose.confirm must be `ask` or `accept`".to_owned()),
+            SettingKey::RecoveryRestart => match value {
+                "on" | "off" => Ok(()),
+                _ => Err("recovery.restart must be `on` or `off`".to_owned()),
+            },
         }
     }
 }
@@ -80,7 +94,8 @@ pub enum SettingsCommand {
     /// Show a setting of the current target's daemon.
     Get {
         key: SettingKey,
-        /// The value in effect for this project (compose.confirm only).
+        /// The value in effect for this project (compose.confirm and
+        /// recovery.restart).
         #[arg(long, value_name = "P")]
         project: Option<String>,
         #[arg(short = 'o', long = "output", value_enum, default_value_t)]
@@ -98,7 +113,8 @@ pub enum SettingsCommand {
     Set {
         key: SettingKey,
         value: String,
-        /// Change this project's own value (compose.confirm only).
+        /// Change this project's own value (compose.confirm and
+        /// recovery.restart).
         #[arg(long, value_name = "P")]
         project: Option<String>,
         /// Confirm a change that waives a confirmation.
@@ -196,6 +212,13 @@ fn render(view: &SettingView, output: Output) -> String {
                 }
                 (COMPOSE_CONFIRM_KEY, "accept") => {
                     "; a Compose file's confirmation items are accepted by policy"
+                }
+                (RECOVERY_RESTART_KEY, "on") => {
+                    "; when the daemon starts it restarts, in dependency order, a service \
+                     Docker started before its dependency was ready"
+                }
+                (RECOVERY_RESTART_KEY, "off") => {
+                    "; when the daemon starts it leaves every service as Docker started it"
                 }
                 _ => "",
             };
@@ -391,6 +414,28 @@ mod tests {
         assert!(SettingKey::ComposeConfirm.check("yes").is_err());
         assert!(SettingKey::PublishAddress.check("accept").is_err());
         assert!(SettingKey::PublishAddress.check("127.0.0.1").is_ok());
+        assert_eq!(
+            SettingKey::RecoveryRestart.path(Some(&p)).unwrap(),
+            "/api/v1/projects/my-app/settings/recovery.restart"
+        );
+        assert_eq!(
+            SettingKey::RecoveryRestart.path(None).unwrap(),
+            "/api/v1/settings/recovery.restart"
+        );
+        assert!(SettingKey::RecoveryRestart.check("on").is_ok());
+        assert!(SettingKey::RecoveryRestart.check("off").is_ok());
+        assert!(SettingKey::RecoveryRestart.check("accept").is_err());
+        assert!(waiver(SettingKey::RecoveryRestart, "off", None).is_none());
+        let off = SettingView {
+            key: RECOVERY_RESTART_KEY.to_owned(),
+            value: "off".to_owned(),
+            updated_at: None,
+        };
+        assert_eq!(
+            render(&off, Output::Text),
+            "recovery.restart: off (the default; when the daemon starts it leaves every \
+             service as Docker started it)\n"
+        );
     }
 
     #[test]

@@ -30,6 +30,12 @@ top of the Phase 0 foundation (`ship daemon`, `ship service install`,
   cut short while deploying or verifying may have replaced containers in
   part, and `ship status` says so and names the command that puts it right
   (`ship redeploy PROJECT`). See [docs/service.md](docs/service.md).
+- After a host reboot or an Engine restart, Docker starts every container
+  at once, whatever `depends_on` says. A service that comes up failing
+  because its dependency was not ready yet is restarted by the daemon, in
+  dependency order, on the release already serving, a bounded number of
+  times; `ship status` says so if it gave up. `ship settings set
+  recovery.restart off [--project P]` turns it off.
 
 - Before v1.0 the CLI, the HTTP API and the storage formats may change
   without notice. Semantic versioning applies from v1.0.

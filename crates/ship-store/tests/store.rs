@@ -458,6 +458,55 @@ async fn operation_create_is_idempotent() {
     store.close().await;
 }
 
+#[tokio::test]
+async fn operations_are_listed_by_environment_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let p = store.create_project(&slug("app")).await.unwrap();
+    let env = store
+        .create_environment(p.id, &development())
+        .await
+        .unwrap();
+    let q = store.create_project(&slug("other")).await.unwrap();
+    let other = store
+        .create_environment(q.id, &development())
+        .await
+        .unwrap();
+    assert!(store.list_operations(env.id).await.unwrap().is_empty());
+    let mut ids = Vec::new();
+    for (key, environment_id) in [
+        ("a", Some(env.id)),
+        ("b", Some(other.id)),
+        ("c", None),
+        ("d", Some(env.id)),
+        ("e", Some(env.id)),
+    ] {
+        let op = store
+            .create_operation(&NewOperation {
+                idempotency_key: key,
+                kind: "restart",
+                environment_id,
+            })
+            .await
+            .unwrap()
+            .operation;
+        if environment_id == Some(env.id) {
+            ids.push(op.id);
+        }
+    }
+    ids.reverse();
+    let listed: Vec<OperationId> = store
+        .list_operations(env.id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(listed, ids);
+    assert_eq!(store.list_operations(other.id).await.unwrap().len(), 1);
+    store.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_appends_are_gapless() {
     const TASKS: i64 = 8;

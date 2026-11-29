@@ -157,6 +157,12 @@ pub const LIFECYCLE_ACTIONS: &[&str] = &[
     REMOVE_KIND,
 ];
 
+/// The operation kind of a restart the daemon starts by itself, never
+/// through the API: after Docker started an environment's containers while
+/// no daemon was watching, a service that came up failing before its
+/// dependency was ready is restarted in dependency order (feat-0004).
+pub const RECOVER_KIND: &str = "recover";
+
 /// Whether `action` applies to the whole environment only: a release and a
 /// Compose project cover every service, so `redeploy` and `remove` take no
 /// service.
@@ -354,6 +360,11 @@ pub const PUBLISH_ADDRESS_KEY: &str = "publish.address";
 /// accepted by policy (`accept`), for the host or one project
 /// ([`crate::trust::ConfirmPolicy`]).
 pub const COMPOSE_CONFIRM_KEY: &str = "compose.confirm";
+/// Whether the daemon, when it starts, restarts in dependency order a
+/// service Docker started too early while no daemon was watching (`on`,
+/// the default) or leaves it as it is (`off`), for the host or one project
+/// (feat-0004, ADR-0006 rule 11).
+pub const RECOVERY_RESTART_KEY: &str = "recovery.restart";
 
 /// `GET` and `POST` path of the setting `key`.
 pub fn setting_path(key: &str) -> String {
@@ -361,7 +372,7 @@ pub fn setting_path(key: &str) -> String {
 }
 
 /// `GET` and `POST` path of the project-scoped setting `key`
-/// ([`COMPOSE_CONFIRM_KEY`] only). `GET` gives the value in effect for the
+/// ([`COMPOSE_CONFIRM_KEY`] and [`RECOVERY_RESTART_KEY`]). `GET` gives the value in effect for the
 /// project: its own, else the host's, else the default.
 pub fn project_setting_path(project: &Slug, key: &str) -> String {
     format!("{PROJECTS_PATH}/{}/settings/{key}", project.as_str())
@@ -842,7 +853,23 @@ pub struct StatusView {
     /// A deployment interrupted part-way, if one is the latest word on
     /// what Docker runs; `None` otherwise.
     pub interruption: Option<InterruptionView>,
+    /// The daemon's own restart after a boot, when it gave up and nothing
+    /// has ended on the environment since; `None` otherwise.
+    pub recovery: Option<RecoveryView>,
     pub services: Vec<ServiceStatusView>,
+}
+
+/// A `recover` operation ([`RECOVER_KIND`]) that failed: after Docker
+/// started the environment's containers while no daemon was watching, the
+/// daemon restarted the services that came up failing, in dependency
+/// order, a bounded number of times, and gave up (feat-0004).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryView {
+    pub operation_id: OperationId,
+    /// What it tried and what it found: its operation's failure message.
+    pub message: String,
+    /// The command to run once the cause is fixed: `ship restart PROJECT`.
+    pub command: String,
 }
 
 /// Why a deployment did not succeed: its operation's failure.

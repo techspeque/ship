@@ -90,7 +90,11 @@ jobs:
         run: |
           docker version
           docker compose version
+      # tests/real_reboot.rs restarts the Engine itself (feat-0004); cargo
+      # runs test binaries one after another, and it is alone in its own.
       - name: Real-Docker tests
+        env:
+          SHIP_TEST_RESTART_DOCKER: sudo systemctl restart docker
         run: cargo test -p ship-docker -p ship-daemon -- --ignored
 
   # The ssh transport against a real OpenSSH server on the runner (ADR-0003):

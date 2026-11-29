@@ -41,7 +41,14 @@ reconciler's default is to observe and report.
 8. The reconciler takes the environment's mutation lock and never races a deployment.
 9. It never deletes or recreates a volume, never touches unlabelled objects, and flags anything ambiguous for the operator.
 10. `restart`, `redeploy`, `update` and `rollback` are distinct: only the last two change the pinned release.
-11. On daemon start, in-flight operations are marked `interrupted` and state is rebuilt from labelled Docker objects.
+11. On daemon start, in-flight operations are marked `interrupted` and state is rebuilt from labelled Docker objects. The daemon takes no Docker action when it starts, with one exception, amended on 2026-11-29 (feat-0004) after the Human's decision of 2026-11-28 (Phase 1 gate finding G-3): Docker starts every container at a host boot or Engine restart at once, whatever `depends_on` says, and a service whose start-up needs its dependency comes up failing. The daemon then restarts such a service, and only under all of these limits:
+    - only a container started after the last moment a daemon was watching its environment (its last observation, or the end of its latest operation), so an ordinary daemon restart does nothing;
+    - only a service, desired `running` in an environment desired `running`, with a `depends_on` entry, failing now (unhealthy, exited non-zero, dead), every dependency desired `running` and meeting its condition; a service with no health check that keeps running is not touched, and one Docker is restarting under its restart policy is left to it (rule 6);
+    - only Ship's own containers, all on the release already serving: never a new release, a build, `up` or a change of desired state; `compose stop` then `compose start` of those services, which honours `depends_on`;
+    - never while a deployment is interrupted (status names `ship redeploy` then) or Docker is unreachable (rule 4);
+    - as one `recover` operation on the environment's lock (rule 8), recorded as the daemon's in its events and its audit event;
+    - a bounded number of attempts with a backoff (rule 7), after which it stops and `ship status` says what it tried;
+    - off when the operator sets `recovery.restart off` for the host or the project.
 
 ## Consequences
 
@@ -55,7 +62,7 @@ reconciler's default is to observe and report.
 - With `observe_only`, a drifted app stays drifted until someone acts.
 
 ### Neutral
-- Phase 1 needs only observation and restart recovery; the repair loop is later.
+- Phase 1 needs only observation and restart recovery; the repair loop is later. The one restart rule 11 allows at a daemon start is not that loop: it acts once per start, on what Docker started out of order, and nothing else.
 
 ## Alternatives Considered
 

@@ -24,6 +24,7 @@
     "phase": "verifying",
     "command": "ship redeploy my-app"
   },
+  "recovery": null,
   "services": [
     {
       "id": "svc_01aryz6s41tsv4rrffq69g5fav",

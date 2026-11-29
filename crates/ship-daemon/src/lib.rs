@@ -15,7 +15,10 @@
 //! [`settings`] and [`config`] values and secrets among its routes), with
 //! the embedded UI ([`ui`]) as its
 //! fallback; it also starts the [`observe`]r, whose first round, at once,
-//! rebuilds observed state from Ship's labelled containers. [`status`] and
+//! rebuilds observed state from Ship's labelled containers. Before that
+//! round it reads each environment's watched mark, and then [`boot`]
+//! restarts, in dependency order, a service Docker started too early while
+//! no daemon was watching (ADR-0006 rule 11, its one exception). [`status`] and
 //! [`logs`] serve `ship status`, `ship deployments`, `ship projects` and
 //! `ship logs`. [`Running::shutdown`] stops it; [`run`] does both around
 //! SIGTERM/SIGINT.
@@ -23,6 +26,7 @@
 //! belongs to the `ship` binary, so this library builds and tests on any
 //! unix.
 
+pub mod boot;
 pub mod compose_import;
 pub mod config;
 pub mod deploy;
@@ -101,6 +105,9 @@ pub struct Config {
     /// Time between two observations of every environment by the interval
     /// observer ([`observe::spawn_observer`]).
     pub observe_interval: Duration,
+    /// Settle window, attempts and backoff of the restart of what Docker
+    /// started too early ([`boot`]).
+    pub recover: boot::Settings,
 }
 
 impl Config {
@@ -117,6 +124,7 @@ impl Config {
             deploy: DeploySettings::default(),
             tailnet: Arc::new(TailscaleCli::default()),
             observe_interval: observe::DEFAULT_INTERVAL,
+            recover: boot::Settings::default(),
         }
     }
 }
@@ -162,6 +170,8 @@ pub struct Running {
     kill: watch::Sender<bool>,
     servers: Vec<JoinHandle<io::Result<()>>>,
     observer: JoinHandle<()>,
+    boot: JoinHandle<()>,
+    boot_checked: watch::Receiver<bool>,
 }
 
 impl fmt::Debug for Running {
@@ -264,14 +274,14 @@ pub async fn start(config: &Config) -> Result<Running, DaemonError> {
         }
     };
 
-    let deployer = Deployer::new(
+    let deployer = Arc::new(Deployer::new(
         store.clone(),
         config.docker.clone(),
         &config.state_dir,
         config.deploy,
         config.limits.build_timeout,
         Arc::clone(&config.tailnet),
-    );
+    ));
     let router = http::router_with(
         store.clone(),
         http::HostProbe {
@@ -280,8 +290,18 @@ pub async fn start(config: &Config) -> Result<Running, DaemonError> {
         },
         queue.clone(),
         uploads,
-        Arc::new(deployer),
+        Arc::clone(&deployer),
     );
+    // Before the observer's first round records anything: the last moment
+    // a daemon was watching each environment.
+    let marks = match boot::watched_marks(&store).await {
+        Ok(marks) => marks,
+        Err(e) => {
+            store.close().await;
+            return Err(DaemonError::Store(e));
+        }
+    };
+    let (boot, boot_checked) = boot::spawn(queue.clone(), deployer, marks, config.recover);
     let observer = observe::spawn_observer(
         store.clone(),
         config.docker.clone(),
@@ -314,6 +334,8 @@ pub async fn start(config: &Config) -> Result<Running, DaemonError> {
         kill,
         servers,
         observer,
+        boot,
+        boot_checked,
     })
 }
 
@@ -338,6 +360,13 @@ impl Running {
         &self.queue
     }
 
+    /// Waits until the check this start made of every environment
+    /// ([`boot`]), and any `recover` operation it started, has ended.
+    pub async fn boot_checked(&self) {
+        let mut checked = self.boot_checked.clone();
+        let _ = checked.wait_for(|done| *done).await;
+    }
+
     /// Stops the operation queue (running jobs are aborted and left for
     /// the next start to mark `interrupted`; event streams end) and the
     /// interval observer, stops
@@ -353,8 +382,13 @@ impl Running {
             kill,
             servers,
             observer,
+            boot,
             ..
         } = self;
+        // Before the queue: it submits no more; a `recover` operation it
+        // started is the queue's and is left for the next start.
+        boot.abort();
+        let _ = boot.await;
         queue.shutdown().await;
         // Before the store closes: a round in progress is abandoned.
         observer.abort();

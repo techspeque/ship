@@ -14,7 +14,7 @@ API may change at any time.
 |---|---|---|---|
 | `ship host -o json` | one object | `host.json` | Phase 0 |
 | `ship projects -o json` | one object | `projects-empty.json`, `projects.json` | Phase 0; `environments` since Phase 1 |
-| `ship status PROJECT -o json` | one object | `status.json`, `status-never-deployed.json`, `status-interrupted.json` | Phase 1 |
+| `ship status PROJECT -o json` | one object | `status.json`, `status-never-deployed.json`, `status-interrupted.json`, `status-recovery-failed.json` | Phase 1 |
 | `ship deployments PROJECT -o json` | one object, newest first | `deployments.json` | Phase 1 |
 | `ship logs PROJECT[/SERVICE] -o json` | one object per line | `logs.jsonl` | Phase 1 |
 | `ship push --wait -o json` | one object per line, the last with `"type": "result"` | `push-wait-succeeded.jsonl`, `push-wait-failed.jsonl` | Phase 1 |
@@ -67,6 +67,21 @@ removal. `--env E` is added outside `development`. A deployment cut short
 in `building` or `preparing` changed nothing in Docker: the previous
 release still serves, it shows as `interrupted` in `ship deployments`,
 and `interruption` stays `null`.
+
+On 2026-11-29 (feat-0004) `status.json` gained `recovery`, on purpose,
+with the new fixture `status-recovery-failed.json`. It is `null` unless
+the daemon's own restart after a boot gave up and no operation on the
+environment has ended since. When the daemon starts and finds a service
+that Docker started (at a host boot or an Engine restart, with no daemon
+watching) before the service it depends on was ready, and that is failing
+now, it restarts that service in dependency order on the release serving,
+as one operation of kind `recover` (ADR-0006 rule 11). It tries a bounded
+number of times; if the service still fails, `recovery` names that
+operation (`operation_id`), what it tried and found (`message`, the
+operation's failure message) and `command`, `ship restart PROJECT`
+(`--env E` outside `development`), to run once the cause is fixed. A
+`recover` that worked leaves `recovery` `null`; its operation and an
+audit event by `daemon` record it.
 
 The address `192.0.2.10` in the fixtures is a documentation example
 (RFC 5737) standing for the host's configured publish address
@@ -147,3 +162,8 @@ and no `--confirm`, nothing sent; 90, 92, 93 and 94 as for `ship push`.
   container stopped; a Compose file that asks for `restart: always` is
   started again by Docker itself at boot, and `ship status` then shows it
   running under desired `stopped`.
+- Docker starts every container at a boot at once, whatever `depends_on`
+  says. When the daemon starts after that, a service that came up failing
+  because its dependency was not ready yet is restarted in dependency
+  order (a `recover` operation, above). `ship settings set
+  recovery.restart off [--project P]` turns that off; `on` is the default.
