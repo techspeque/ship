@@ -186,6 +186,38 @@ fn the_named_target_is_dialled_not_the_current_one() {
     assert_eq!(fs::read(env.config()).unwrap(), before);
 }
 
+/// With current target `t` on one absent socket and `lab` on another,
+/// every command fails naming lab's socket and never `t`'s; the config is
+/// unchanged.
+#[test]
+fn the_named_local_socket_is_dialled_not_the_current_one() {
+    let env = Env::new();
+    let current = env.path().join("current.sock");
+    let lab = env.path().join("lab.sock");
+    env.write_config(&serde_json::json!({
+        "current": "t",
+        "targets": {
+            "t": { "url": "local", "socket": current },
+            "lab": { "url": "local", "socket": lab },
+        },
+    }));
+    let before = fs::read(env.config()).unwrap();
+    let (current, lab) = (current.display().to_string(), lab.display().to_string());
+    for (family, args) in all_commands() {
+        let out = env.run_to(&args, "lab");
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "{family} {args:?}\n{}",
+            show(&out)
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&lab), "{family} {args:?}\n{}", show(&out));
+        assert!(!err.contains(&current), "{family} {args:?}\n{}", show(&out));
+    }
+    assert_eq!(fs::read(env.config()).unwrap(), before);
+}
+
 /// A daemon running in-process on its own runtime; shut down on drop.
 struct Daemon {
     rt: tokio::runtime::Runtime,
