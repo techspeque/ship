@@ -824,3 +824,12 @@ findings:
         residual: ship open --to LOCAL can open another daemon's 127.0.0.1 listener when two daemons run on one machine
         owner: the Human
         revisit: Ship Phase 2
+    - id: f-070
+      date: "2026-11-29"
+      slice: feat-0003
+      severity: P3
+      category: docs
+      finding: crates/ship/src/open.rs:43-44 — the Human decision in the brief requires --port help to explain that open --to LOCAL probes the selected socket but does not associate the opened listener with it; that clarification is absent, and lines 8-10 still claim an unrelated listener is never taken for the target. Update both descriptions to say the operator must supply that daemon's listener port. Advisory under narrowed re-review; no behavior change requested.
+      status: advisory
+      cycle: 3
+      file: crates/ship/src/open.rs
