@@ -814,6 +814,13 @@ findings:
       severity: P2
       category: behavior
       finding: 're-raise f-067: crates/ship/src/open.rs:83 — after probing the selected local socket, open still calls local() and opens the independent --port/default listener without tying it to that target. Reproduced with separate lab.sock and TCP healthz responders: open --to lab --port <unrelated-port> --no-browser exits 0 and prints the unrelated listener URL. Route the opened UI to the configured local target, preserving behavior without --to.'
-      status: open
+      status: waived
       cycle: 2
       file: crates/ship/src/open.rs
+      waiver:
+        by: Adam (the Human)
+        date: "2026-11-29"
+        reason: 'Decided by the Human on 2026-11-29: accepted for Phase 1. With --to on a local target, ship open verifies the target''s own socket and then opens the 127.0.0.1 listener named by --port (default 7180); --port must be that daemon''s listener. It matters only when two Ship daemons run on one machine, and the daemon does not report its listener port to clients today.'
+        residual: ship open --to LOCAL can open another daemon's 127.0.0.1 listener when two daemons run on one machine
+        owner: the Human
+        revisit: Ship Phase 2
