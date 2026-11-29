@@ -730,9 +730,12 @@ findings:
       severity: P2
       category: behavior
       finding: 'crates/ship-daemon/src/boot.rs:195 — Replica aggregation tests late start and failure on different containers: an old unhealthy app replica plus a new healthy replica selects app, although no container is both late and failing. A failing replica also overrides a sibling in Docker restarting state because Failing wins over Waiting, and compose stop targets the whole service. Reproduced against assess in an external harness. Require the candidate conditions on the same container and conservatively skip service-wide mutation when it would touch ineligible or Docker-restarting replicas; add mixed-replica regression tests.'
-      status: open
+      status: resolved
+      resolved_by: 'commit a4852dc7910b; test boot::tests::late_and_failing_must_hold_of_the_same_replica; boot::tests::a_restart_that_would_touch_an_ineligible_replica_is_not_done; a4852dc: independently verified with forced post verification'
       cycle: 1
       file: crates/ship-daemon/src/boot.rs
+      commit: a4852dc7910b6437c8b6d4d1f30bb739c679a3a5
+      evidence: test boot::tests::late_and_failing_must_hold_of_the_same_replica; boot::tests::a_restart_that_would_touch_an_ineligible_replica_is_not_done
     - id: f-063
       date: "2026-11-29"
       slice: feat-0004
