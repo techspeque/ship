@@ -793,3 +793,12 @@ findings:
       status: open
       cycle: 1
       file: crates/ship/src/open.rs
+    - id: f-068
+      date: "2026-11-29"
+      slice: feat-0003
+      severity: P2
+      category: tests
+      finding: crates/ship/tests/cli_to.rs:163 — the named-target test uses fake SSH hosts instead of the two absent local sockets required by brief lines 67-69, so per-command local routing and socket diagnostics are untested (including open) — add the specified test for every listed command, asserting the lab socket is named, the current socket is not, and config bytes remain unchanged; retain SSH coverage.
+      status: open
+      cycle: 1
+      file: crates/ship/tests/cli_to.rs
