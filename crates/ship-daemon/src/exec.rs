@@ -70,9 +70,16 @@ pub async fn handle(
     let request: ExecRequest = match serde_json::from_slice(body) {
         Ok(r) => r,
         Err(e) => {
+            // Value-free: serde's message quotes the input, which may hold a
+            // secret value (f-066). Only where the body went wrong is told.
             return error_response(ApiError::new(
                 ErrorCode::InvalidRequest,
-                format!("the request body is not valid: {e}"),
+                format!(
+                    "the request body is not a valid exec request (line {}, column {}); \
+                     expected {{\"command\": [\"WORD\", ...]}}",
+                    e.line(),
+                    e.column()
+                ),
             ));
         }
     };

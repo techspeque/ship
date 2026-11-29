@@ -438,6 +438,33 @@ async fn requests_are_refused_before_any_operation() {
     );
 }
 
+/// f-066: a body that does not deserialize is refused without echoing any
+/// of its values, so a registered secret in it is not in the response.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_body_holding_a_secret_is_refused_without_it() {
+    let f = fixture().await;
+    seed(&f, false).await;
+    set_secret(&f).await;
+    let bodies = [
+        json!({ "command": SECRET }),
+        json!({ "command": [1, SECRET] }),
+        json!({ "command": { SECRET: SECRET } }),
+    ];
+    for (i, body) in bodies.into_iter().enumerate() {
+        let (status, json) = f
+            .post(
+                "/api/v1/projects/my-app/exec",
+                &format!("malformed-{i}"),
+                body,
+            )
+            .await;
+        assert_eq!(status, 400, "{json}");
+        assert_eq!(json["operation_id"], Value::Null, "{json}");
+        assert!(!json.to_string().contains(SECRET), "{json}");
+    }
+    assert!(f.execs().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_runs_in_a_stopped_or_removed_environment_or_service() {
     let f = fixture().await;
