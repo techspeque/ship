@@ -9,9 +9,9 @@ slices:
       reviewer: codex/gpt-6-astra
       plan: .metis/plans/phase-1-plan.md
       plan_section: 'Workstream 1.11: Status, deployments and logs'
-      coded: true
+      coded: false
       reviewed: false
-      review_cycles: 0
+      review_cycles: 1
       notes: 'Gate advisory A-4 (.metis/briefs/phase-1-gate.md, run 1): only ship push takes --to; reading another target needs ship target use or a second config. The Human asked on 2026-11-28 for this to be taken into Phase 1. Give --to TARGET to every client command that talks to a daemon (projects, status, deployments, logs, host, the lifecycle and config/secrets commands, open), with the same meaning and errors as on push; the current target is unchanged by it. Tests per command family.'
       created: "2026-11-28"
     - id: phase-1-gate

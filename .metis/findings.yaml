@@ -784,3 +784,12 @@ findings:
       file: crates/ship-daemon/src/exec.rs
       commit: b46bcd0454c6eb6b02f44d54d6b13d2899e98974
       evidence: test a_malformed_body_holding_a_secret_is_refused_without_it
+    - id: f-067
+      date: "2026-11-29"
+      slice: feat-0003
+      severity: P2
+      category: behavior
+      finding: crates/ship/src/open.rs:67 — open --to lab discards the selected local target socket and probes only --port/default 7180; reproduced exit 0 against a separate healthz listener while lab.sock did not exist, violating the brief requirement to talk to the selected target — make explicit local target selection reach the configured target rather than an unrelated loopback listener, preserving behavior without --to.
+      status: open
+      cycle: 1
+      file: crates/ship/src/open.rs
