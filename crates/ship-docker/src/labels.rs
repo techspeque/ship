@@ -18,6 +18,9 @@ pub const RELEASE_LABEL: &str = "dev.ship.release";
 pub const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 /// The label Compose puts on a service's containers.
 pub const COMPOSE_SERVICE_LABEL: &str = "com.docker.compose.service";
+/// The label Compose puts on a service's containers recording its
+/// `depends_on`: `service:condition:restart` entries, comma-separated.
+pub const COMPOSE_DEPENDS_ON_LABEL: &str = "com.docker.compose.depends_on";
 
 /// The four labels of one object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

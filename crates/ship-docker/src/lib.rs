@@ -41,7 +41,7 @@ pub use argv::{Argv, ComposeFiles, ComposeProject, LogOptions, UpOptions};
 pub use compose::{ComposeConfig, DeployLabels, labels_override};
 pub use error::DockerError;
 pub use image::{ImageInfo, inspect_image};
-pub use inspect::{ContainerObservation, containers};
+pub use inspect::{ContainerObservation, Dependency, containers, dependencies};
 pub use labels::{Selector, ShipLabels};
 pub use preflight::preflight;
 pub use runner::{Output, RunError, Runner};
