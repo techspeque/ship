@@ -86,7 +86,7 @@ case "$first" in
     prj=$(cat $l | grep -m1 '"dev.ship.project": "prj_' | sed 's/.*: "\([^"]*\)".*/\1/')
     env=$(cat $l | grep -m1 '"dev.ship.environment": "env_' | sed 's/.*: "\([^"]*\)".*/\1/')
     svc=$(cat $l | grep -m1 '"dev.ship.service": "svc_' | sed 's/.*: "\([^"]*\)".*/\1/')
-    rel=$(grep -m1 '"image"' "$c" | sed 's/.*:\(rel_[a-z0-9]*\)".*/\1/')
+    rel=$(awk '/^  "services"/{s=1} /^  "volumes"/{s=0} s && /^        "dev.ship.release"/{sub(/.*: "/,""); sub(/".*/,""); print; exit}' "$(sed -n 2p "$d/up_files")")
     printf '[{"Id":"%s","Name":"/ship-web-1","RestartCount":0,"Config":{"Labels":{"dev.ship.project":"%s","dev.ship.environment":"%s","dev.ship.service":"%s","dev.ship.release":"%s","com.docker.compose.service":"web"}},"State":{"Status":"running","ExitCode":0,"OOMKilled":false}}]\n' "$ID" "$prj" "$env" "$svc" "$rel"
     exit 0;;
   compose) ;;

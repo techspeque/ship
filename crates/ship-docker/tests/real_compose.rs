@@ -218,6 +218,7 @@ async fn compose_project_lifecycle_is_labelled_and_keeps_volumes() {
         release: ids.release,
         services: [("web".to_owned(), ids.web), ("side".to_owned(), ids.side)].into(),
         shared_release: ids.release,
+        kept: Default::default(),
     };
     let override_path = generated.path().join("ship.override.json");
     std::fs::write(&override_path, labels_override(&config, &labels).unwrap()).unwrap();

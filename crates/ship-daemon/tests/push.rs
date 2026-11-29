@@ -40,7 +40,7 @@ f2=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--file" ]; then
-    if [ -z "$f1" ]; then f1="$a"; else f2="$a"; fi
+    if [ -z "$f1" ]; then f1="$a"; elif [ -z "$f2" ]; then f2="$a"; fi
   fi
   if [ -z "$cmd" ]; then
     case "$a" in config|build|up|stop|start|restart|down) cmd="$a";; esac
@@ -50,6 +50,15 @@ done
 services() {
   l=$(sed -n 2p "$d/up_files")
   grep -o '"dev.ship.service": "svc_[a-z0-9]*"' "$l" | sed 's/.*: "\([^"]*\)"/\1/' | sort -u
+}
+# The release on the containers of Ship service $1: its own labels block in
+# the override last brought up, not its build labels.
+rel_of() {
+  awk -v s="$1" '/^  "services"/{v=1} /^  "volumes"/{v=0}
+    v && /^      "labels": \{/{inl=1}
+    v && inl && /^        "dev.ship.release"/{r=$0; sub(/.*: "/,"",r); sub(/".*/,"",r)}
+    v && inl && index($0, "\"dev.ship.service\": \"" s "\""){print r; exit}
+    /^      \}/{inl=0}' "$(sed -n 2p "$d/up_files")"
 }
 case "$first" in
   ps)
@@ -70,11 +79,11 @@ case "$first" in
     l=$(sed -n 2p "$d/up_files")
     prj=$(grep -m1 '"dev.ship.project": "prj_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     env=$(grep -m1 '"dev.ship.environment": "env_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
-    rel=$(grep -o '"dev.ship.release": "rel_[a-z0-9]*"' "$l" | sed 's/.*: "\([^"]*\)"/\1/' | sort -u | tail -1)
     out="["
     n=0
     for s in $(services); do
       n=$((n+1))
+      rel=$(rel_of "$s")
       if [ "$n" -gt 1 ]; then out="$out,"; fi
       h=$(cat "$d/health" 2>/dev/null)
       health=""

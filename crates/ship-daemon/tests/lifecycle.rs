@@ -125,7 +125,7 @@ case "$first" in
     prj=$(grep -m1 '"dev.ship.project": "prj_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     env=$(grep -m1 '"dev.ship.environment": "env_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     svc=$(grep -m1 '"dev.ship.service": "svc_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
-    rel=$(grep -m1 '"image"' "$c" | sed 's/.*:\(rel_[a-z0-9]*\)".*/\1/')
+    rel=$(awk '/^  "services"/{s=1} /^  "volumes"/{s=0} s && /^        "dev.ship.release"/{sub(/.*: "/,""); sub(/".*/,""); print; exit}' "$l")
     state='"Status":"running","ExitCode":0'
     if [ -f "$d/stopped" ]; then state='"Status":"exited","ExitCode":143'; fi
     printf '[{"Id":"%s","Name":"/ship-web-1","RestartCount":0,"Config":{"Labels":{"dev.ship.project":"%s","dev.ship.environment":"%s","dev.ship.service":"%s","dev.ship.release":"%s","com.docker.compose.service":"web"}},"State":{%s,"OOMKilled":false}}]\n' "$ID" "$prj" "$env" "$svc" "$rel" "$state"

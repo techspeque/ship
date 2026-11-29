@@ -510,6 +510,38 @@ pub fn image_inspect(reference: &str) -> Result<Argv, DockerError> {
     Argv::checked("image inspect", args)
 }
 
+/// Whether `id` is an image's content id: `sha256:` and 64 lowercase hex
+/// digits.
+pub fn is_image_id(id: &str) -> bool {
+    id.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// `image tag -- <image id> <reference>`: names an image Ship built.
+pub fn image_tag(id: &str, reference: &str) -> Result<Argv, DockerError> {
+    if !is_image_id(id) {
+        return Err(DockerError::InvalidArgument(format!(
+            "`{}` is not an image id",
+            id.chars().take(80).collect::<String>()
+        )));
+    }
+    if !is_image_reference(reference) {
+        return Err(DockerError::InvalidArgument(format!(
+            "`{}` is not an image reference Ship tags",
+            reference.chars().take(80).collect::<String>()
+        )));
+    }
+    let args: Vec<OsString> = vec![
+        "image".into(),
+        "tag".into(),
+        "--".into(),
+        id.into(),
+        reference.into(),
+    ];
+    Argv::checked("image tag", args)
+}
+
 /// `network inspect -- ids`.
 pub fn network_inspect<S: AsRef<str>>(ids: &[S]) -> Result<Argv, DockerError> {
     let mut args: Vec<OsString> = vec!["network".into(), "inspect".into()];
@@ -912,6 +944,36 @@ mod tests {
             assert!(!is_image_reference(bad), "{bad:?}");
             assert!(matches!(
                 image_inspect(bad),
+                Err(DockerError::InvalidArgument(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn image_tags_take_an_id_and_a_reference() {
+        let id = format!("sha256:{}", "0a".repeat(32));
+        let target = format!("{}-web:{}", project().name(), "0a".repeat(32));
+        let argv = image_tag(&id, &target).unwrap();
+        assert_eq!(strs(&argv), ["image", "tag", "--", id.as_str(), &target]);
+        assert_safe(&argv);
+        for bad in [
+            "",
+            "-f",
+            "sha256:",
+            "0a0a",
+            "busybox",
+            &format!("sha256:{}", "0A".repeat(32)),
+            &format!("sha256:{}", "0a".repeat(31)),
+        ] {
+            assert!(!is_image_id(bad), "{bad:?}");
+            assert!(matches!(
+                image_tag(bad, &target),
+                Err(DockerError::InvalidArgument(_))
+            ));
+        }
+        for bad in ["", "-f", "--force", "A:b", "a:b:c"] {
+            assert!(matches!(
+                image_tag(&id, bad),
                 Err(DockerError::InvalidArgument(_))
             ));
         }

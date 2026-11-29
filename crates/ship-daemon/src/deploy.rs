@@ -27,6 +27,12 @@
 //!   (`healthy`) or, with none, still run unrestarted after the settle
 //!   period (`running_unverified`, ADR-0006 rule 2).
 //!
+//! A service whose definition is the same as under the release serving now
+//! is *kept* (fix-0013): its image is named by its content
+//! ([`content_tag`]), and its containers keep the `dev.ship.release` label
+//! they carry ([`Carried`]), so the release's files describe it exactly as
+//! it runs and `compose up` leaves it alone.
+//!
 //! Then the environment's routes are replaced and the deployment
 //! succeeds. A failure before `deploying` touched nothing; one after it
 //! brings the previous release's own generated files up again, so its
@@ -35,6 +41,7 @@
 //! evidence. Either way the deployment is `failed` and the operation's
 //! failure names the phase (ADR-0011 rule 7).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
@@ -52,9 +59,10 @@ use ship_core::{
     OperationPhase, ReleaseId, RouteProvider, RouteStatus, ServiceKind, ServiceStatus,
     compose_project_name,
 };
+use ship_docker::labels::RELEASE_LABEL;
 use ship_docker::{
     ComposeFiles, ComposeProject, DeployLabels, DockerError, Line, Runner, Selector, UpOptions,
-    compose, containers, inspect_image, labels_override,
+    compose, containers, inspect_image, labels_override, tag_image,
 };
 use ship_net::TailnetAddress;
 use ship_store::{
@@ -106,6 +114,100 @@ pub fn image_tag(environment: EnvironmentId, release: ReleaseId) -> String {
 /// Compose file names none: `ship_<env id>-<service>:<release id>`.
 pub fn service_image_tag(environment: EnvironmentId, service: &str, release: ReleaseId) -> String {
     format!("{}-{service}:{release}", compose_project_name(&environment))
+}
+
+/// The tag Ship gives an image it built for `service`, by its content:
+/// `ship_<env id>-<service>:<the 64 hex digits of the image id>`. The same
+/// content always has the same tag and the tag never moves, so an
+/// unchanged service's files name the same image from one release to the
+/// next, and an earlier release's files still name its own image
+/// (fix-0013).
+pub fn content_tag(environment: EnvironmentId, service: &str, image_id: &str) -> String {
+    let hex = image_id.strip_prefix("sha256:").unwrap_or(image_id);
+    format!("{}-{service}:{hex}", compose_project_name(&environment))
+}
+
+/// Which release each service's containers carry as `dev.ship.release`
+/// under a release (JSON, `{ "kept": { "<service>": "<release id>" } }`):
+/// ids only. A service not named carries the release itself, as does every
+/// service of a release written before the file (fix-0013).
+pub const CONTAINERS_FILE: &str = "containers.json";
+
+/// The release each service's containers carry under a release: the
+/// release itself, or for a kept service the earlier release whose
+/// containers it kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carried {
+    release: ReleaseId,
+    kept: BTreeMap<String, ReleaseId>,
+}
+
+impl Carried {
+    /// Every service carries `release`.
+    pub fn new(release: ReleaseId) -> Carried {
+        Carried::with_kept(release, BTreeMap::new())
+    }
+
+    pub fn with_kept(release: ReleaseId, kept: BTreeMap<String, ReleaseId>) -> Carried {
+        Carried { release, kept }
+    }
+
+    /// `release`'s [`CONTAINERS_FILE`]. A missing file keeps nothing; one
+    /// that does not read back is logged and keeps nothing.
+    pub fn read(state_dir: &Path, release: ReleaseId) -> Carried {
+        let path = release_dir(state_dir, release).join(CONTAINERS_FILE);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    tracing::error!(release = %release, error = %e, "a release's containers file cannot be read");
+                }
+                return Carried::new(release);
+            }
+        };
+        let kept = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("kept").and_then(Value::as_object).cloned())
+            .and_then(|m| {
+                m.into_iter()
+                    .map(|(k, v)| Some((k, v.as_str()?.parse().ok()?)))
+                    .collect::<Option<BTreeMap<String, ReleaseId>>>()
+            });
+        match kept {
+            Some(kept) => Carried::with_kept(release, kept),
+            None => {
+                tracing::error!(release = %release, "a release's containers file is malformed");
+                Carried::new(release)
+            }
+        }
+    }
+
+    pub fn release(&self) -> ReleaseId {
+        self.release
+    }
+
+    /// The kept services, each with the release its containers carry.
+    pub fn kept(&self) -> &BTreeMap<String, ReleaseId> {
+        &self.kept
+    }
+
+    /// The release `service`'s containers carry.
+    pub fn of(&self, service: &str) -> ReleaseId {
+        self.kept.get(service).copied().unwrap_or(self.release)
+    }
+
+    /// Writes the [`CONTAINERS_FILE`] into the release directory `dir`.
+    pub(crate) fn write(&self, dir: &Path) -> Result<(), JobFailure> {
+        let kept: Map<String, Value> = self
+            .kept
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v.to_string())))
+            .collect();
+        write_file(
+            &dir.join(CONTAINERS_FILE),
+            json!({ "kept": kept }).to_string().as_bytes(),
+        )
+    }
 }
 
 /// The files that define `release`, from its [`FILES_FILE`].
@@ -396,6 +498,7 @@ pub async fn run(ctx: &Context, d: &Deployer, job: &DeployJob) -> Result<Deploye
         started: false,
         routes_before: None,
         stopped: env.desired_state == DesiredState::Stopped,
+        removed: env.desired_state == DesiredState::Removed,
         halted,
     };
     let outcome = match compose {
@@ -605,6 +708,9 @@ pub(crate) struct Attempt {
     /// The environment was desired `stopped`: the previous release brought
     /// back after a failure is stopped again.
     pub(crate) stopped: bool,
+    /// The environment was removed (`--recreate`): it has no containers to
+    /// keep.
+    pub(crate) removed: bool,
     /// Services the operator stopped one by one: stopped again likewise.
     pub(crate) halted: Vec<String>,
 }
@@ -692,6 +798,147 @@ impl Attempt {
     }
 }
 
+/// Decides which services of the new release `release` are kept
+/// (fix-0013), writes its [`CONTAINERS_FILE`] into its directory `dir` and
+/// logs each kept service. `files` are the release's final files. The
+/// caller writes the labels override again when something is kept.
+pub(crate) async fn keep(
+    ctx: &Context,
+    d: &Deployer,
+    attempt: &Attempt,
+    release: ReleaseId,
+    dir: &Path,
+    files: &ComposeFiles,
+) -> Result<Carried, JobFailure> {
+    let carried = Carried::with_kept(release, unchanged(ctx, d, attempt, dir, files).await?);
+    carried.write(dir)?;
+    for (name, from) in carried.kept() {
+        ctx.log(&format!(
+            "{name} is unchanged; its containers, from release {from}, are kept"
+        ))
+        .await?;
+    }
+    Ok(carried)
+}
+
+/// The services whose definition in `files` (the new release's, in `dir`)
+/// is the one they have under the release serving now, each with the
+/// release its containers carry. Equal means: the same entry in `compose
+/// config` of both releases' files once [`comparable`], and the same config
+/// stamp (names, values and secrets' backend references; never a value).
+/// Nothing is kept with no release serving, for an environment brought
+/// back from `removed`, or when the serving release's files cannot be read.
+async fn unchanged(
+    ctx: &Context,
+    d: &Deployer,
+    attempt: &Attempt,
+    dir: &Path,
+    files: &ComposeFiles,
+) -> Result<BTreeMap<String, ReleaseId>, JobFailure> {
+    let mut kept = BTreeMap::new();
+    let Some(previous) = attempt.previous else {
+        return Ok(kept);
+    };
+    if attempt.removed {
+        return Ok(kept);
+    }
+    let before = match release_files(&d.state_dir, previous) {
+        Ok(f) => compose::config(&d.docker, &attempt.project, &f).await.ok(),
+        Err(_) => None,
+    };
+    let Some(before) = before else {
+        // The error is not logged: `compose config` may quote a value.
+        ctx.log(&format!(
+            "the files of release {previous} cannot be read; every service is started anew"
+        ))
+        .await?;
+        return Ok(kept);
+    };
+    let now = compose::config(&d.docker, &attempt.project, files)
+        .await
+        .map_err(|e| docker_failure(e, ErrorCode::DeployFailed, "checking the release's files"))?;
+    let carried = Carried::read(&d.state_dir, previous);
+    let stamps_before = stamps(&release_dir(&d.state_dir, previous));
+    let stamps_now = stamps(dir);
+    let services = |c: &ship_docker::ComposeConfig| {
+        c.expose()
+            .get("services")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let old = services(&before);
+    for (name, def) in services(&now) {
+        let Some(was) = old.get(&name) else {
+            continue;
+        };
+        if comparable(&def) == comparable(was) && stamps_before.get(&name) == stamps_now.get(&name)
+        {
+            let from = carried.of(&name);
+            kept.insert(name, from);
+        }
+    }
+    Ok(kept)
+}
+
+/// A service's `compose config` entry without what differs between
+/// releases of the same definition: `build` (its context is each
+/// revision's snapshot), `env_file` (each release's own files; their
+/// content is compared by the config stamp) and the value of
+/// `dev.ship.release`.
+pub(crate) fn comparable(service: &Value) -> Value {
+    let mut out = service.clone();
+    if let Some(map) = out.as_object_mut() {
+        map.remove("build");
+        map.remove("env_file");
+        if let Some(labels) = map.get_mut("labels").and_then(Value::as_object_mut) {
+            labels.remove(RELEASE_LABEL);
+        }
+    }
+    out
+}
+
+/// Each service's config stamp in the release directory `dir`
+/// ([`crate::config::STAMPS_FILE`]); none when it cannot be read.
+fn stamps(dir: &Path) -> BTreeMap<String, String> {
+    fs::read(dir.join(crate::config::STAMPS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|v| v.get("services").and_then(Value::as_object).cloned())
+        .map(|m| {
+            m.into_iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The restart counts of the kept services' containers before `up`, by
+/// container id: a kept container may have restarted long before this
+/// deployment, and only a restart during it counts. No Docker call when
+/// nothing is kept.
+pub(crate) async fn restarts_before(
+    d: &Deployer,
+    environment: EnvironmentId,
+    carried: &Carried,
+) -> Result<BTreeMap<String, u64>, JobFailure> {
+    if carried.kept().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let found = containers(&d.docker, &Selector::environment(environment))
+        .await
+        .map_err(|e| docker_failure(e, ErrorCode::DeployFailed, "reading the containers"))?;
+    Ok(found
+        .into_iter()
+        .filter(|c| {
+            c.compose_service
+                .as_deref()
+                .is_some_and(|s| carried.kept().contains_key(s))
+        })
+        .map(|c| (c.id, c.restart_count))
+        .collect())
+}
+
 /// The steps after the deployment is recorded.
 struct Steps<'a> {
     ctx: &'a Context,
@@ -721,12 +968,13 @@ impl Steps<'_> {
         attempt.release = Some(release_id);
         let dir = release_dir(&d.state_dir, release_id);
         create_release_dir(&d.state_dir, &dir, ctx.operation_id())?;
-        let labels = DeployLabels {
+        let mut labels = DeployLabels {
             project: self.job.project.id,
             environment: env.id,
             release: release_id,
             services: [(SERVICE.to_owned(), service.id)].into(),
             shared_release: self.first_release.unwrap_or(release_id),
+            kept: BTreeMap::new(),
         };
         let mut shape = Shape {
             context: path_text(&self.snapshot)?,
@@ -766,6 +1014,7 @@ impl Steps<'_> {
         let image = inspect_image(&d.docker, &shape.image)
             .await
             .map_err(|e| docker_failure(e, ErrorCode::DeployFailed, "reading the built image"))?;
+        shape.image = tag_by_content(d, env.id, SERVICE, &image.id).await?;
         if let Some(spec) = self.job.port {
             let mapping = deploy::map_port(spec, &image.exposed)
                 .map_err(|e| JobFailure::new(ErrorCode::InvalidRequest, e.to_string()))?;
@@ -800,7 +1049,12 @@ impl Steps<'_> {
             crate::config::prepare(ctx, d, env, std::slice::from_ref(&service), &dir).await?;
         shape.config = config.fingerprint.clone();
         let files = write_files(d, &attempt.project, &dir, &shape, &labels).await?;
-        let files = config.files(files)?;
+        let mut files = config.files(files)?;
+        let carried = keep(ctx, d, attempt, release_id, &dir, &files).await?;
+        if !carried.kept().is_empty() {
+            labels.kept = carried.kept().clone();
+            files = config.files(write_files(d, &attempt.project, &dir, &shape, &labels).await?)?;
+        }
         write_manifest(&dir, &files)?;
         let release = d
             .store
@@ -822,6 +1076,7 @@ impl Steps<'_> {
         // deploying
         ctx.enter(OperationPhase::Deploying, "starting 1 service")
             .await?;
+        let restarts = restarts_before(d, env.id, &carried).await?;
         attempt.started = true;
         up(ctx, d, &attempt.project, &files)
             .await
@@ -830,11 +1085,17 @@ impl Steps<'_> {
         // verifying
         ctx.enter(OperationPhase::Verifying, &format!("verifying {SERVICE}"))
             .await?;
-        let status = verify(d, env.id, std::slice::from_ref(&service), release_id)
-            .await?
-            .first()
-            .copied()
-            .unwrap_or(ServiceStatus::Unknown);
+        let status = verify(
+            d,
+            env.id,
+            std::slice::from_ref(&service),
+            &carried,
+            &restarts,
+        )
+        .await?
+        .first()
+        .copied()
+        .unwrap_or(ServiceStatus::Unknown);
         let verdict = match status {
             ServiceStatus::Healthy => format!("{SERVICE} is healthy"),
             _ => format!(
@@ -1093,6 +1354,25 @@ async fn write_files(
     ComposeFiles::new(dir, [compose_path, labels_path]).map_err(internal_docker)
 }
 
+/// Tags the image `id` built for `service` by its content
+/// ([`content_tag`]) and returns the tag.
+pub(crate) async fn tag_by_content(
+    d: &Deployer,
+    environment: EnvironmentId,
+    service: &str,
+    id: &str,
+) -> Result<String, JobFailure> {
+    let tag = content_tag(environment, service, id);
+    tag_image(&d.docker, id, &tag).await.map_err(|e| {
+        docker_failure(
+            e,
+            ErrorCode::DeployFailed,
+            &format!("tagging the image of {service}"),
+        )
+    })?;
+    Ok(tag)
+}
+
 pub(crate) fn internal_docker(e: DockerError) -> JobFailure {
     tracing::error!(error = %e, "the Docker adapter refused generated input");
     JobFailure::new(ErrorCode::Internal, e.to_string())
@@ -1260,12 +1540,15 @@ pub(crate) fn step_timeout(d: &Deployer) -> Duration {
 /// in time fails, naming the service. Every service must pass in the same
 /// observation: each poll judges every service afresh, so one that passed
 /// earlier and fails later fails the deployment. The statuses come back in
-/// the order of `services`.
+/// the order of `services`. A service's containers are those carrying the
+/// release `carried` gives it; a restart counts when the count rose above
+/// the one in `restarts_before` (a kept container's, read before `up`).
 pub(crate) async fn verify(
     d: &Deployer,
     environment: EnvironmentId,
     services: &[Service],
-    release: ReleaseId,
+    carried: &Carried,
+    restarts_before: &BTreeMap<String, u64>,
 ) -> Result<Vec<ServiceStatus>, JobFailure> {
     let started = tokio::time::Instant::now();
     let deadline = started + d.settings.verify_timeout;
@@ -1279,6 +1562,7 @@ pub(crate) async fn verify(
         let mut verdicts: Vec<Option<ServiceStatus>> = vec![None; services.len()];
         for (i, service) in services.iter().enumerate() {
             let name = &service.name;
+            let release = carried.of(name);
             // Every replica of the service in this release is judged; the
             // service passes only when all of them pass, and is `healthy`
             // only when all of them are.
@@ -1293,12 +1577,14 @@ pub(crate) async fn verify(
             let mut pending = None;
             for c in replicas {
                 let status = ServiceStatus::from_observation(c.observation, DesiredState::Running);
+                let restarts = c
+                    .restart_count
+                    .saturating_sub(restarts_before.get(&c.id).copied().unwrap_or(0));
                 match status {
                     ServiceStatus::Healthy => {}
-                    ServiceStatus::RunningUnverified if c.restart_count > 0 => {
+                    ServiceStatus::RunningUnverified if restarts > 0 => {
                         return Err(failed(format!(
-                            "{name} restarted {} times after starting",
-                            c.restart_count
+                            "{name} restarted {restarts} times after starting"
                         )));
                     }
                     ServiceStatus::RunningUnverified if started.elapsed() >= d.settings.settle => {
@@ -1496,6 +1782,64 @@ mod tests {
         assert_eq!(read(&web["build"]["context"]), context);
         assert_eq!(read(&web["build"]["dockerfile"]), s.dockerfile);
         assert_eq!(read(&web["volumes"][0]["target"]), s.volumes[0].path);
+    }
+
+    #[test]
+    fn only_what_differs_per_release_is_left_out_of_the_comparison() {
+        let entry = |context: &str, release: &str, env_file: &str, image: &str| {
+            json!({
+                "build": { "context": context, "dockerfile": "Dockerfile" },
+                "env_file": [env_file],
+                "image": image,
+                "labels": { RELEASE_LABEL: release, "dev.ship.service": "svc_1" },
+                "ports": [{ "target": 80 }],
+            })
+        };
+        let a = entry("/snap/a", "rel_a", "/rel/a/env/web.env", "x:1");
+        let b = entry("/snap/b", "rel_b", "/rel/b/env/web.env", "x:1");
+        assert_eq!(comparable(&a), comparable(&b));
+        assert_eq!(
+            comparable(&a),
+            json!({
+                "image": "x:1",
+                "labels": { "dev.ship.service": "svc_1" },
+                "ports": [{ "target": 80 }],
+            })
+        );
+        let other_image = entry("/snap/a", "rel_a", "/rel/a/env/web.env", "x:2");
+        assert_ne!(comparable(&a), comparable(&other_image));
+        let mut other_port = a.clone();
+        other_port["ports"][0]["target"] = json!(81);
+        assert_ne!(comparable(&a), comparable(&other_port));
+        assert_eq!(comparable(&Value::Null), Value::Null);
+    }
+
+    #[test]
+    fn content_tags_and_the_carried_record() {
+        let env = EnvironmentId::from_parts(1, 2).unwrap();
+        let hex = "ab".repeat(32);
+        let tag = content_tag(env, "web", &format!("sha256:{hex}"));
+        assert_eq!(tag, format!("{}-web:{hex}", compose_project_name(&env)));
+        assert!(ship_docker::argv::is_image_reference(&tag), "{tag}");
+
+        let state = tempfile::tempdir().unwrap();
+        let r1 = ReleaseId::from_parts(1, 1).unwrap();
+        let r2 = ReleaseId::from_parts(1, 2).unwrap();
+        // No file (a release from before it): every service carries r2.
+        assert_eq!(Carried::read(state.path(), r2), Carried::new(r2));
+        let dir = release_dir(state.path(), r2);
+        fs::create_dir_all(&dir).unwrap();
+        let kept = Carried::with_kept(r2, [("db".to_owned(), r1)].into());
+        kept.write(&dir).unwrap();
+        let read = Carried::read(state.path(), r2);
+        assert_eq!(read, kept);
+        assert_eq!((read.of("db"), read.of("web")), (r1, r2));
+        assert_eq!(read.release(), r2);
+        // Malformed: nothing kept.
+        fs::write(dir.join(CONTAINERS_FILE), r#"{"kept":{"db":"nope"}}"#).unwrap();
+        assert_eq!(Carried::read(state.path(), r2), Carried::new(r2));
+        fs::write(dir.join(CONTAINERS_FILE), "[").unwrap();
+        assert_eq!(Carried::read(state.path(), r2), Carried::new(r2));
     }
 
     #[test]

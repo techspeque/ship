@@ -285,6 +285,60 @@ async fn real_dockerfile_deployments_and_their_failures() {
     down(&d).await;
 }
 
+/// The id and start time of the environment's one container.
+fn identity(env: EnvironmentId) -> String {
+    let out = std::process::Command::new("docker")
+        .args([
+            "ps",
+            "--quiet",
+            "--no-trunc",
+            "--filter",
+            &format!("label=dev.ship.environment={env}"),
+        ])
+        .output()
+        .unwrap();
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert_eq!(id.lines().count(), 1, "{id}");
+    let out = std::process::Command::new("docker")
+        .args(["inspect", "--format", "{{.Id}} {{.State.StartedAt}}", &id])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a real Docker Engine; run by CI's docker job"]
+async fn real_a_push_with_no_change_keeps_the_container() {
+    let d = daemon(None).await;
+    let port = free_port();
+    let at = loopback(port);
+    let v1 = upload(&d, SERVER, "v1").await;
+    let op = deploy(&d, "k1", v1, Some(port.to_string())).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+    let env = environment(&d).await;
+    let before = identity(env);
+
+    // The same tree again: the container, its start time and its one start
+    // are unchanged; a new release is recorded.
+    let again = upload(&d, SERVER, "v1").await;
+    let op = deploy(&d, "k2", again, Some(port.to_string())).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+    assert_eq!(identity(env), before);
+    assert_eq!(http_get(at, "/starts").as_deref(), Some("start\n"));
+    let history = d.store().list_deployments(env).await.unwrap();
+    assert!(history[0].release_id.is_some());
+    assert_ne!(history[0].release_id, history[1].release_id);
+
+    // A changed source is recreated, keeping the volume.
+    let v2 = upload(&d, SERVER, "v2").await;
+    let op = deploy(&d, "k3", v2, Some(port.to_string())).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+    assert_ne!(identity(env), before);
+    assert_eq!(http_get(at, "/index.html").as_deref(), Some("v2"));
+    assert_eq!(http_get(at, "/starts").as_deref(), Some("start\nstart\n"));
+    down(&d).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a real Docker Engine; run by CI's docker job"]
 async fn real_two_expose_ports_need_the_explicit_form() {

@@ -56,8 +56,9 @@ use ship_store::{
 use crate::config::Interpolation;
 use crate::deploy::{
     Attempt, DeployJob, Deployed, Deployer, LABELS_FILE, LogForward, build_failure,
-    create_release_dir, docker_failure, internal_docker, io_failure, literal, path_text, probe,
-    release_dir, service_image_tag, up, up_failure_of, verify, write_file, write_manifest,
+    create_release_dir, docker_failure, internal_docker, io_failure, keep, literal, path_text,
+    probe, release_dir, restarts_before, service_image_tag, tag_by_content, up, up_failure_of,
+    verify, write_file, write_manifest,
 };
 use crate::queue::{Context, JobFailure};
 use crate::settings::OPERATOR;
@@ -575,12 +576,13 @@ pub(crate) async fn steps(
     attempt.release = Some(release_id);
     let dir = release_dir(d.state_dir(), release_id);
     create_release_dir(d.state_dir(), &dir, ctx.operation_id())?;
-    let labels = DeployLabels {
+    let mut labels = DeployLabels {
         project: job.project.id,
         environment: env.id,
         release: release_id,
         services: rows.iter().map(|s| (s.name.clone(), s.id)).collect(),
         shared_release: first_release.unwrap_or(release_id),
+        kept: BTreeMap::new(),
     };
     let model = checked.config.expose();
     let building: Vec<String> = checked
@@ -589,7 +591,7 @@ pub(crate) async fn steps(
         .filter(|s| builds(&model["services"][s.as_str()]))
         .cloned()
         .collect();
-    let tags: BTreeMap<String, String> = building
+    let mut tags: BTreeMap<String, String> = building
         .iter()
         .filter(|s| model["services"][s.as_str()]["image"].as_str().is_none())
         .map(|s| (s.clone(), service_image_tag(env.id, s, release_id)))
@@ -605,14 +607,17 @@ pub(crate) async fn steps(
     // The variables `validating` read the file with, for `build`, `up` and
     // an undo that brings this release back.
     let interpolation = checked.interpolation.write_release(&dir)?;
-    let files = ComposeFiles::new(&checked.directory, [checked.path.clone(), labels_path])
-        .and_then(|f| {
-            f.with_env_files(crate::config::env_files(
-                &checked.directory,
-                interpolation.as_deref(),
-            ))
-        })
-        .map_err(internal_docker)?;
+    let files = ComposeFiles::new(
+        &checked.directory,
+        [checked.path.clone(), labels_path.clone()],
+    )
+    .and_then(|f| {
+        f.with_env_files(crate::config::env_files(
+            &checked.directory,
+            interpolation.as_deref(),
+        ))
+    })
+    .map_err(internal_docker)?;
     write_manifest(&dir, &files)?;
 
     // building
@@ -666,10 +671,25 @@ pub(crate) async fn steps(
                 )
             })?;
             ctx.log(&format!("{name}: built image {}", info.id)).await?;
+            // An image Ship names is named by its content from here on, so
+            // an unchanged service's files name the same image (fix-0013).
+            if tags.contains_key(name) {
+                let tag = tag_by_content(d, env.id, name, &info.id).await?;
+                tags.insert(name.clone(), tag);
+            }
             images.push(info.id);
         } else if let Some(reference) = declared {
             images.push(reference.to_owned());
         }
+    }
+    if !tags.is_empty() {
+        let text = ship_override(
+            &checked.config,
+            &labels,
+            &checked.evaluation.snapshot_binds,
+            &tags,
+        )?;
+        write_file(&labels_path, text.as_bytes())?;
     }
     let (ports, unrecorded) = published(&checked.config);
     let current = store.list_routes(env.id).await?;
@@ -712,6 +732,17 @@ pub(crate) async fn steps(
         }
     }
     let files = config.files(files)?;
+    let carried = keep(ctx, d, attempt, release_id, &dir, &files).await?;
+    if !carried.kept().is_empty() {
+        labels.kept = carried.kept().clone();
+        let text = ship_override(
+            &checked.config,
+            &labels,
+            &checked.evaluation.snapshot_binds,
+            &tags,
+        )?;
+        write_file(&labels_path, text.as_bytes())?;
+    }
     write_manifest(&dir, &files)?;
     let release = store
         .create_release_as(
@@ -734,6 +765,7 @@ pub(crate) async fn steps(
         &format!("starting {}", plural(rows.len(), "service")),
     )
     .await?;
+    let restarts = restarts_before(d, env.id, &carried).await?;
     attempt.started = true;
     let first_endpoint = ports.first().map(|p| p.endpoint);
     up(ctx, d, &attempt.project, &files)
@@ -746,7 +778,7 @@ pub(crate) async fn steps(
         &format!("verifying {}", plural(rows.len(), "service")),
     )
     .await?;
-    let statuses = verify(d, env.id, &rows, release_id).await?;
+    let statuses = verify(d, env.id, &rows, &carried, &restarts).await?;
     for (row, status) in rows.iter().zip(&statuses) {
         let line = match status {
             ServiceStatus::Healthy => format!("{} is healthy", row.name),
@@ -907,6 +939,7 @@ mod tests {
             ]
             .into(),
             shared_release: r,
+            kept: BTreeMap::new(),
         };
         let binds = [SnapshotBind {
             service: "web".to_owned(),

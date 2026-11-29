@@ -52,7 +52,7 @@ use ship_store::{Environment, NewAuditEvent, Project, Service, Store, StoreError
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::deploy::{Deployer, docker_failure};
+use crate::deploy::{Carried, Deployer, docker_failure};
 use crate::lifecycle::{Step, condition_met, describe, serving, start_in_order, step};
 use crate::queue::{Context, JobFailure, Queue, Submission};
 use crate::settings::{DAEMON, OFF};
@@ -155,20 +155,25 @@ fn standing(observation: &Observation) -> Standing {
 
 /// The rule (module documentation) applied to what Docker reports now.
 /// `deps` and `containers` are the environment's, as read from Docker with
-/// Ship's labels; `release` is the one serving; `mark` the watched mark.
+/// Ship's labels; `carried` says which release each service's containers
+/// carry under the one serving (fix-0013); `mark` the watched mark.
 pub fn assess(
     env: &Environment,
     services: &[Service],
     deps: &BTreeMap<String, Vec<Dependency>>,
     containers: &[ContainerObservation],
-    release: ReleaseId,
+    carried: &Carried,
     mark: Timestamp,
 ) -> Assessment {
     let mut out = Assessment::default();
     if env.desired_state != DesiredState::Running {
         return out;
     }
-    if containers.iter().any(|c| c.labels.release != release) {
+    let expected = |c: &ContainerObservation| match c.compose_service.as_deref() {
+        Some(name) => carried.of(name),
+        None => carried.release(),
+    };
+    if containers.iter().any(|c| c.labels.release != expected(c)) {
         out.other_release = true;
         return out;
     }
@@ -316,7 +321,7 @@ async fn look(
         &services,
         &deps,
         &containers,
-        release,
+        &Carried::read(d.state_dir(), release),
         mark,
     )))
 }
@@ -539,7 +544,8 @@ async fn settled(
         let containers = ship_docker::containers(d.docker(), &selector)
             .await
             .map_err(read)?;
-        let a = assess(env, &services, &deps, &containers, release, mark);
+        let carried = Carried::read(d.state_dir(), release);
+        let a = assess(env, &services, &deps, &containers, &carried, mark);
         if !a.waiting || tokio::time::Instant::now() >= deadline {
             return Ok((a, containers));
         }
@@ -695,7 +701,7 @@ mod tests {
             s,
             &deps("service_healthy"),
             &[db, app],
-            release(1),
+            &Carried::new(release(1)),
             Timestamp::from_unix_millis(MARK).unwrap(),
         )
     }
@@ -816,7 +822,7 @@ mod tests {
             &services(),
             &deps("service_healthy"),
             &containers,
-            release(1),
+            &Carried::new(release(1)),
             Timestamp::from_unix_millis(MARK).unwrap(),
         )
     }
@@ -869,9 +875,39 @@ mod tests {
             &services(),
             &BTreeMap::from([("app".to_owned(), vec![]), ("db".to_owned(), vec![])]),
             &[late("db", Running, Passing), late("app", Running, Failing)],
-            release(1),
+            &Carried::new(release(1)),
             Timestamp::from_unix_millis(MARK).unwrap(),
         );
         assert_eq!(a, Assessment::default());
+    }
+
+    #[test]
+    fn a_kept_service_carries_an_earlier_release_of_the_serving_one() {
+        // Release 2 serves; db's containers were kept from release 1.
+        let e = env(DesiredState::Running);
+        let mut app = late("app", Running, Failing);
+        app.labels.release = release(2);
+        let db = late("db", Running, Passing);
+        let carried = Carried::with_kept(release(2), [("db".to_owned(), release(1))].into());
+        let a = assess(
+            &e,
+            &services(),
+            &deps("service_healthy"),
+            &[db.clone(), app.clone()],
+            &carried,
+            Timestamp::from_unix_millis(MARK).unwrap(),
+        );
+        assert!(!a.other_release, "{a:?}");
+        assert_eq!(a.restart, ["app"], "{a:?}");
+        // Without the record, db's release is another one.
+        let a = assess(
+            &e,
+            &services(),
+            &deps("service_healthy"),
+            &[db, app],
+            &Carried::new(release(2)),
+            Timestamp::from_unix_millis(MARK).unwrap(),
+        );
+        assert!(a.other_release, "{a:?}");
     }
 }

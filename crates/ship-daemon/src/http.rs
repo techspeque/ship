@@ -390,7 +390,8 @@ async fn operation_deployment(State(state): State<AppState>, Path(id): Path<Stri
         Ok(op) => op,
         Err(response) => return response,
     };
-    match crate::push::deployment_of(&state.store, state.deployer.docker(), op.id).await {
+    let (docker, state_dir) = (state.deployer.docker(), state.deployer.state_dir());
+    match crate::push::deployment_of(&state.store, docker, state_dir, op.id).await {
         Ok(Some(view)) => Json(view).into_response(),
         Ok(None) => error_response(
             ApiError::new(ErrorCode::NotFound, "the operation recorded no deployment")

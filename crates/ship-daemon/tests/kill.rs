@@ -38,7 +38,9 @@ const SECRET: &str = "hunter2-kill-secret";
 
 /// A fake `docker`. Every invocation is appended to `$FAKE_DIR/log` as
 /// one line of `[arg]`s before anything else. It answers as `deploy.rs`'s
-/// fake does, and holds one command open while `$FAKE_DIR/hang_<what>`
+/// fake does, except that each build is a new image (its id follows the
+/// tag it is read by, so no deployment here keeps a container, fix-0013),
+/// and holds one command open while `$FAKE_DIR/hang_<what>`
 /// exists, having touched `$FAKE_DIR/at_<what>`:
 /// - `build`: `compose … build`, before building;
 /// - `image`: `image inspect`, before answering;
@@ -81,7 +83,10 @@ case "$first" in
   network) exit 0;;
   image)
     hold image
-    echo "[{\"Id\":\"sha256:$ID\",\"Config\":{\"ExposedPorts\":{\"3000/tcp\":{}},\"Volumes\":null}}]"
+    ref=""
+    for a in "$@"; do ref="$a"; done
+    img=$(printf '%s%s' "$(printf '%s' "$ref" | cksum | cut -d' ' -f1)" "$ID" | cut -c1-64)
+    echo "[{\"Id\":\"sha256:$img\",\"Config\":{\"ExposedPorts\":{\"3000/tcp\":{}},\"Volumes\":null}}]"
     exit 0;;
   container)
     hold container
@@ -90,7 +95,7 @@ case "$first" in
     prj=$(cat $l | grep -m1 '"dev.ship.project": "prj_' | sed 's/.*: "\([^"]*\)".*/\1/')
     env=$(cat $l | grep -m1 '"dev.ship.environment": "env_' | sed 's/.*: "\([^"]*\)".*/\1/')
     svc=$(cat $l | grep -m1 '"dev.ship.service": "svc_' | sed 's/.*: "\([^"]*\)".*/\1/')
-    rel=$(grep -m1 '"image"' "$c" | sed 's/.*:\(rel_[a-z0-9]*\)".*/\1/')
+    rel=$(awk '/^  "services"/{s=1} /^  "volumes"/{s=0} s && /^        "dev.ship.release"/{sub(/.*: "/,""); sub(/".*/,""); print; exit}' "$(sed -n 2p "$d/up_files")")
     printf '[{"Id":"%s","Name":"/ship-web-1","RestartCount":0,"Config":{"Labels":{"dev.ship.project":"%s","dev.ship.environment":"%s","dev.ship.service":"%s","dev.ship.release":"%s","com.docker.compose.service":"web"}},"State":{"Status":"running","ExitCode":0,"OOMKilled":false}}]\n' "$ID" "$prj" "$env" "$svc" "$rel"
     exit 0;;
   compose) ;;

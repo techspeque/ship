@@ -1,12 +1,13 @@
 //! What Docker reports about an image Ship built: its id, the ports it
-//! declares with `EXPOSE` and the paths it declares with `VOLUME`.
+//! declares with `EXPOSE` and the paths it declares with `VOLUME`; and the
+//! tag Ship gives it by its content (fix-0013).
 
 use std::collections::BTreeMap;
 
 use serde_json::Value;
 use ship_core::deploy::ExposedPort;
 
-use crate::argv::image_inspect;
+use crate::argv::{image_inspect, image_tag, is_image_id};
 use crate::error::DockerError;
 use crate::inspect::{inspect_json, label_map};
 use crate::labels::ShipLabels;
@@ -30,6 +31,24 @@ pub struct ImageInfo {
 pub async fn inspect_image(runner: &Runner, reference: &str) -> Result<ImageInfo, DockerError> {
     let json = inspect_json(runner, &image_inspect(reference)?).await?;
     parse_image(&json)
+}
+
+/// `image tag`: names the image `id` as `reference`.
+pub async fn tag_image(runner: &Runner, id: &str, reference: &str) -> Result<(), DockerError> {
+    let argv = image_tag(id, reference)?;
+    let out = runner
+        .run(argv.args())
+        .await
+        .map_err(DockerError::from_run)?;
+    if out.success() {
+        Ok(())
+    } else {
+        Err(DockerError::from_exit(
+            argv.command(),
+            out.status,
+            &out.stderr_text(),
+        ))
+    }
 }
 
 /// Parses `image inspect` output holding exactly one image.
@@ -66,13 +85,6 @@ pub fn parse_image(json: &[u8]) -> Result<ImageInfo, DockerError> {
         volumes,
         labels: ShipLabels::parse(&raw),
     })
-}
-
-/// `sha256:` and 64 lowercase hex digits.
-fn is_image_id(id: &str) -> bool {
-    id.strip_prefix("sha256:")
-        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        && !id.bytes().any(|b| b.is_ascii_uppercase())
 }
 
 #[cfg(test)]

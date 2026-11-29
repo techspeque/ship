@@ -21,7 +21,7 @@ use ship_core::{
     Slug,
 };
 use ship_daemon::compose_import::{ACCEPT_ACTION, CONFIRM_ACTION, POLICY_ACTOR};
-use ship_daemon::deploy::{FILES_FILE, LABELS_FILE, release_dir};
+use ship_daemon::deploy::{CONTAINERS_FILE, Carried, FILES_FILE, LABELS_FILE, release_dir};
 use ship_daemon::upload::snapshot_dir;
 use ship_daemon::{DeploySettings, Redactor};
 use ship_docker::Runner;
@@ -34,10 +34,13 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const SECRET: &str = "hunter2-compose-secret";
 /// A value only interpolation puts into the model: it is in no pushed file.
 const CANARY: &str = "canary-from-interpolation-7f3e";
+/// The fake's `HEX`: its image id is `sha256:<HEX>0`.
+const HEX: &str = "4f9a1c0d2e3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b";
 
 /// The fake `docker`. Invocations go to `$FAKE_DIR/log`, one line of
 /// `[arg]`s each. It answers:
-/// - `compose … config`: `$FAKE_DIR/config`; first copying the last
+/// - `compose … config`: `$FAKE_DIR/config`, `@SNAP@` read as the
+///   directory of the first `--file` (the snapshot); first copying the last
 ///   `--env-file`, if any, to `$FAKE_DIR/env_seen` and its `ls -l` mode
 ///   to `$FAKE_DIR/env_mode`; or, when `$FAKE_DIR/config_fail` exists,
 ///   that file on stderr and exit 1;
@@ -49,7 +52,8 @@ const CANARY: &str = "canary-from-interpolation-7f3e";
 /// - `ps` by Ship's environment label: one container per Ship service id
 ///   in the override last brought up, or `$FAKE_DIR/replicas` of them
 ///   when that file exists; `container inspect`: those
-///   containers, labelled with that override's newest release, running,
+///   containers, each labelled with its service's release in that
+///   override (not its build labels), running,
 ///   with the health status in `$FAKE_DIR/health` if any; when
 ///   `$FAKE_DIR/health_seq` exists, each inspect instead takes its first
 ///   line, one status per container in order, and drops it while another
@@ -84,6 +88,15 @@ services() {
 replicas() {
   cat "$d/replicas" 2>/dev/null || echo 1
 }
+# The release on the containers of Ship service $1: its own labels block in
+# the override last brought up, not its build labels.
+rel_of() {
+  awk -v s="$1" '/^  "services"/{v=1} /^  "volumes"/{v=0}
+    v && /^      "labels": \{/{inl=1}
+    v && inl && /^        "dev.ship.release"/{r=$0; sub(/.*: "/,"",r); sub(/".*/,"",r)}
+    v && inl && index($0, "\"dev.ship.service\": \"" s "\""){print r; exit}
+    /^      \}/{inl=0}' "$(sed -n 2p "$d/up_files")"
+}
 case "$first" in
   ps)
     case "$line" in
@@ -104,7 +117,6 @@ case "$first" in
     l=$(sed -n 2p "$d/up_files")
     prj=$(grep -m1 '"dev.ship.project": "prj_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
     env=$(grep -m1 '"dev.ship.environment": "env_' "$l" | sed 's/.*: "\([^"]*\)".*/\1/')
-    rel=$(grep -o '"dev.ship.release": "rel_[a-z0-9]*"' "$l" | sed 's/.*: "\([^"]*\)"/\1/' | sort -u | tail -1)
     seq=""
     if [ -f "$d/health_seq" ]; then
       seq=$(sed -n 1p "$d/health_seq")
@@ -118,6 +130,7 @@ case "$first" in
     k=0
     for s in $(services); do
       k=$((k+1))
+      rel=$(rel_of "$s")
       for j in $(seq 1 "$(replicas)"); do
         n=$((n+1))
         if [ "$n" -gt 1 ]; then out="$out,"; fi
@@ -143,7 +156,7 @@ case "$cmd" in
       ls -l "$ef" | cut -c1-10 > "$d/env_mode"
     fi
     if [ -f "$d/config_fail" ]; then cat "$d/config_fail" >&2; exit 1; fi
-    cat "$d/config"; exit 0;;
+    sed "s#@SNAP@#$(dirname "$f1")#g" "$d/config"; exit 0;;
   build)
     echo "#1 building"
     echo "#2 DONE 0.1s" >&2
@@ -851,7 +864,21 @@ async fn several_services_deploy_with_read_only_snapshot_binds() {
     let over: Value =
         serde_json::from_str(&fs::read_to_string(dir.join(LABELS_FILE)).unwrap()).unwrap();
     let web = &over["services"]["web"];
-    assert_eq!(web["image"], format!("ship_{}-web:{release}", env.id));
+    // Named by its content (fix-0013), after the build under the release's
+    // tag; the image's own labels carry the shared release.
+    let id = format!("{HEX}0");
+    let tag = format!("ship_{}-web:{id}", env.id);
+    assert_eq!(web["image"], tag.as_str());
+    assert!(
+        f.invocations()
+            .contains(&format!("[image][tag][--][sha256:{id}][{tag}]")),
+        "{:?}",
+        f.invocations()
+    );
+    assert_eq!(
+        web["build"]["labels"]["dev.ship.release"],
+        release.to_string()
+    );
     assert_eq!(
         web["volumes"],
         json!([{ "type": "bind", "source": format!("{}/conf", snap.display()), "target": "/etc/app",
@@ -900,6 +927,135 @@ async fn several_services_deploy_with_read_only_snapshot_binds() {
         "{:?}",
         r.images
     );
+}
+
+/// A built `web` and an image-only `db` with a named volume; `web`
+/// bind-mounts a path of the snapshot when `bind` is set.
+fn two_services(bind: bool) -> Value {
+    let mut model = json!({
+        "name": "x",
+        "services": {
+            "web": {
+                "build": { "context": "@SNAP@", "dockerfile": "Dockerfile" },
+                "networks": { "default": null },
+            },
+            "db": {
+                "image": "postgres:16",
+                "volumes": [{ "type": "volume", "source": "data", "target": "/var/lib/postgresql/data" }],
+                "networks": { "default": null },
+            },
+        },
+        "networks": { "default": { "name": "x_default" } },
+        "volumes": { "data": { "name": "x_data" } },
+    });
+    if bind {
+        model["services"]["web"]["volumes"] = json!([{
+            "type": "bind", "source": "@SNAP@/conf", "target": "/etc/app", "read_only": true,
+        }]);
+    }
+    model
+}
+
+/// The release each service's containers carry under `release`, from the
+/// override `up` used.
+fn container_releases(f: &Fixture, release: ReleaseId) -> (String, String) {
+    let over: Value = serde_json::from_str(
+        &fs::read_to_string(release_dir(&f.state, release).join(LABELS_FILE)).unwrap(),
+    )
+    .unwrap();
+    let of = |s: &str| {
+        over["services"][s]["labels"]["dev.ship.release"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    (of("web"), of("db"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unchanged_service_keeps_its_containers_and_a_changed_one_does_not() {
+    let f = fixture().await;
+    // Each push is a new revision of the same definition: only a file no
+    // service reads differs, so each has its own snapshot directory.
+    let push = |n: &'static str, key: &'static str| {
+        let f = &f;
+        async move {
+            let files = [
+                (
+                    "compose.yaml",
+                    "services:\n  web:\n    build: .\n  db:\n    image: postgres:16\n",
+                ),
+                ("Dockerfile", "FROM scratch\n"),
+                ("conf/app.conf", "x"),
+                ("notes.txt", n),
+            ];
+            let rev = upload(f, "app", &files).await;
+            deploy_revision(f, "app", key, rev, true).await
+        }
+    };
+    f.control("config", &two_services(false).to_string());
+    f.control("health", "healthy");
+    let first = push("1", "k1").await;
+    assert_eq!(first.phase, OperationPhase::Succeeded, "{first:?}");
+    let r1 = release_of(&f, "app", first.id).await;
+    assert_eq!(Carried::read(&f.state, r1), Carried::new(r1));
+
+    // The same definition again: a new revision and release; nothing
+    // recreated.
+    let second = push("2", "k2").await;
+    assert_eq!(second.phase, OperationPhase::Succeeded, "{second:?}");
+    let r2 = release_of(&f, "app", second.id).await;
+    assert_ne!(r1, r2);
+    let said = messages(f.store(), second.id).await;
+    for s in ["db", "web"] {
+        let line = format!("{s} is unchanged; its containers, from release {r1}, are kept");
+        assert!(said.contains(&line), "{said:?}");
+    }
+    assert_eq!(container_releases(&f, r2), (r1.to_string(), r1.to_string()));
+    let kept: Value = serde_json::from_str(
+        &fs::read_to_string(release_dir(&f.state, r2).join(CONTAINERS_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        kept,
+        json!({ "kept": { "db": r1.to_string(), "web": r1.to_string() } })
+    );
+    // Verify found the kept containers, and the deployment view lists them.
+    assert!(said.contains(&"db is healthy".to_owned()), "{said:?}");
+    let view = get(&f, &format!("/api/v1/operations/{}/deployment", second.id)).await;
+    assert_eq!(view.status, 200, "{}", view.json);
+    for s in view.json["services"].as_array().unwrap() {
+        assert_eq!(s["status"], "healthy", "{}", view.json);
+    }
+
+    // A config value on db: db is started anew, web is still kept.
+    let a = post(
+        &f,
+        "/api/v1/projects/app/vars",
+        "var-db",
+        &json!({ "name": "MODE", "value": "fast", "env": "development", "service": "db" }),
+    )
+    .await;
+    assert_eq!(a.status, 202, "{}", a.json);
+    let op = finished(f.store(), a.json["id"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(op.phase, OperationPhase::Succeeded, "{op:?}");
+    let third = push("3", "k3").await;
+    assert_eq!(third.phase, OperationPhase::Succeeded, "{third:?}");
+    let r3 = release_of(&f, "app", third.id).await;
+    assert_eq!(container_releases(&f, r3), (r1.to_string(), r3.to_string()));
+
+    // web changes (a bind of the snapshot): web is started anew, db,
+    // unchanged since r3, is kept. The bind's source moves with every
+    // push, so web is started anew the next time too.
+    f.control("config", &two_services(true).to_string());
+    let fourth = push("4", "k4").await;
+    assert_eq!(fourth.phase, OperationPhase::Succeeded, "{fourth:?}");
+    let r4 = release_of(&f, "app", fourth.id).await;
+    assert_eq!(container_releases(&f, r4), (r4.to_string(), r3.to_string()));
+    let fifth = push("5", "k5").await;
+    assert_eq!(fifth.phase, OperationPhase::Succeeded, "{fifth:?}");
+    let r5 = release_of(&f, "app", fifth.id).await;
+    assert_eq!(container_releases(&f, r5), (r5.to_string(), r3.to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
