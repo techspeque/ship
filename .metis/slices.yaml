@@ -14,6 +14,10 @@ slices:
       review_cycles: 2
       notes: 'Gate advisory A-4 (.metis/briefs/phase-1-gate.md, run 1): only ship push takes --to; reading another target needs ship target use or a second config. The Human asked on 2026-11-28 for this to be taken into Phase 1. Give --to TARGET to every client command that talks to a daemon (projects, status, deployments, logs, host, the lifecycle and config/secrets commands, open), with the same meaning and errors as on push; the current target is unchanged by it. Tests per command family.'
       created: "2026-11-28"
+      waiting:
+        reason: 'auto: repeat_finding'
+        since: "2026-11-29T09:22:52Z"
+        human: true
     - id: phase-1-gate
       title: 'Phase 1 gate: composed-system validation'
       type: gate
