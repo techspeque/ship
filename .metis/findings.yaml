@@ -790,9 +790,12 @@ findings:
       severity: P2
       category: behavior
       finding: crates/ship/src/open.rs:67 — open --to lab discards the selected local target socket and probes only --port/default 7180; reproduced exit 0 against a separate healthz listener while lab.sock did not exist, violating the brief requirement to talk to the selected target — make explicit local target selection reach the configured target rather than an unrelated loopback listener, preserving behavior without --to.
-      status: open
+      status: resolved
+      resolved_by: superseded of f-069
       cycle: 1
       file: crates/ship/src/open.rs
+      disposition: superseded
+      of: f-069
     - id: f-068
       date: "2026-11-29"
       slice: feat-0003
