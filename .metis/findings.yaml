@@ -706,6 +706,9 @@ findings:
       severity: P1
       category: security
       finding: 'crates/ship-daemon/src/compose_import.rs:199 — Secret interpolation outside build also reaches the saved Compose override: volumes: [./conf:/${DB_PASSWORD}] passes validation, and ship_override copies the expanded target at line 481 into labels.yaml. A targeted fake-Docker reproduction succeeded and found the planted secret in that persisted Compose file, violating brief DoD 3. Prevent secret-expanded bind fields from being persisted (reject safely or preserve references), and add a regression test.'
-      status: open
+      status: resolved
+      resolved_by: 'commit e116d1aac3c6; test a_secret_interpolated_into_a_volume_is_rejected_and_saved_nowhere; e116d1a: validation rejects secret-bearing volume fields before the Compose override is persisted.'
       cycle: 1
       file: crates/ship-daemon/src/compose_import.rs
+      commit: e116d1aac3c60a005c0356542c7ed174b83f3cbd
+      evidence: test a_secret_interpolated_into_a_volume_is_rejected_and_saved_nowhere
