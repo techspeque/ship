@@ -124,7 +124,8 @@ pub struct Assessment {
     /// the one serving: nothing is decided.
     pub other_release: bool,
     /// Failing services left alone because a dependency is not desired
-    /// `running` or does not meet its condition, with why.
+    /// `running` or does not meet its condition, or because a restart would
+    /// also touch a replica that is not itself late and failing, with why.
     pub blocked: Vec<String>,
 }
 
@@ -192,26 +193,32 @@ pub fn assess(
         if !running(name) {
             continue;
         }
+        // Every replica is judged on its own: late and failing must hold of
+        // the same container, and `compose stop` stops all of them, so the
+        // service is restarted only when each replica is (f-062).
         let ours = of(name);
-        let late = ours.iter().any(|c| c.started_at.is_some_and(|t| t > mark));
-        if !late {
+        let late = |c: &ContainerObservation| c.started_at.is_some_and(|t| t > mark);
+        if !ours.iter().any(|c| late(c)) {
             continue;
         }
-        let worst = ours
+        if ours
             .iter()
-            .map(|c| standing(&c.observation))
-            .min_by_key(|s| match s {
-                Standing::Failing => 0,
-                Standing::Waiting => 1,
-                Standing::Fine => 2,
-            });
-        match worst {
-            Some(Standing::Waiting) => {
-                out.waiting = true;
-                continue;
-            }
-            Some(Standing::Failing) => {}
-            _ => continue,
+            .any(|c| standing(&c.observation) == Standing::Waiting)
+        {
+            out.waiting = true;
+            continue;
+        }
+        let candidate =
+            |c: &ContainerObservation| late(c) && standing(&c.observation) == Standing::Failing;
+        if !ours.iter().any(|c| candidate(c)) {
+            continue;
+        }
+        if !ours.iter().all(|c| candidate(c)) {
+            out.blocked.push(format!(
+                "{name}: not every replica was started while no daemon was watching and is \
+                 failing, and a restart would stop them all"
+            ));
+            continue;
         }
         let mut why = None;
         for dep in needs {
@@ -365,7 +372,7 @@ async fn check(
             Some(a) if !a.waiting || over => {
                 for b in &a.blocked {
                     tracing::warn!(environment = %env.id, service = %b,
-                        "a service Docker started too early is failing, and restarting it would not help");
+                        "a service Docker started too early is failing, and the daemon leaves it alone");
                 }
                 break a.restart;
             }
@@ -782,6 +789,59 @@ mod tests {
         other.labels.release = release(2);
         let a = run(&e, &services(), app, other);
         assert!(a.other_release && a.restart.is_empty());
+    }
+
+    fn replicas(app: &[ContainerObservation]) -> Assessment {
+        let mut containers = vec![late("db", Running, Passing)];
+        containers.extend_from_slice(app);
+        assess(
+            &env(DesiredState::Running),
+            &services(),
+            &deps("service_healthy"),
+            &containers,
+            release(1),
+            Timestamp::from_unix_millis(MARK).unwrap(),
+        )
+    }
+
+    #[test]
+    fn late_and_failing_must_hold_of_the_same_replica() {
+        // An old failing replica beside a new healthy one: no container is
+        // both late and failing.
+        let a = replicas(&[
+            container("app", Running, Failing, MARK),
+            late("app", Running, Passing),
+        ]);
+        assert!(a.restart.is_empty() && !a.waiting, "{a:?}");
+        // Every replica late and failing: restarted.
+        let a = replicas(&[
+            late("app", Running, Failing),
+            late("app", Exited { exit_code: 1 }, HealthCheck::None),
+        ]);
+        assert_eq!(a.restart, ["app"], "{a:?}");
+    }
+
+    #[test]
+    fn a_restart_that_would_touch_an_ineligible_replica_is_not_done() {
+        // A late failing replica beside a healthy one, or one started
+        // before the mark: the service-wide stop would touch it.
+        for other in [
+            late("app", Running, Passing),
+            container("app", Running, Failing, MARK),
+        ] {
+            let a = replicas(&[late("app", Running, Failing), other.clone()]);
+            assert!(a.restart.is_empty() && !a.waiting, "{other:?} {a:?}");
+            assert_eq!(a.blocked.len(), 1, "{a:?}");
+            assert!(a.blocked[0].starts_with("app: not every replica"), "{a:?}");
+        }
+        // Beside a replica Docker is restarting: left to Docker, waited for.
+        for pending in [
+            late("app", Restarting, HealthCheck::None),
+            container("app", Restarting, HealthCheck::None, MARK),
+        ] {
+            let a = replicas(&[late("app", Running, Failing), pending.clone()]);
+            assert!(a.restart.is_empty() && a.waiting, "{pending:?} {a:?}");
+        }
     }
 
     #[test]
