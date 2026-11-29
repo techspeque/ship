@@ -28,10 +28,6 @@ slices:
       review_cycles: 0
       notes: 'Gate advisory A-3 (.metis/briefs/phase-1-gate.md, run 1): Phase 1 has no Ship command for a one-off command such as a migration; the Dockerfile project needed docker exec once on the host. The Human asked on 2026-11-28 for this to be taken into Phase 1. Add a command that runs one command in a running service of a project, through the daemon, over every transport, non-interactive (no TTY), with the command output streamed and its exit code returned; name, exact shape, exit codes and -o json form are for the brief and must fit docs/contracts/cli-json.md (a new fixture written first). It is an operation like the others: recorded, visible in history, and only for members of the ship group. No secret value in its record. Out of scope: interactive shells, running in a new container.'
       created: "2026-11-28"
-      waiting:
-        reason: 'auto: scope'
-        since: "2026-11-29T05:34:23Z"
-        human: true
     - id: feat-0003
       title: Every client command takes --to, not only push
       type: feat
