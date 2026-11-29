@@ -712,3 +712,12 @@ findings:
       file: crates/ship-daemon/src/compose_import.rs
       commit: e116d1aac3c60a005c0356542c7ed174b83f3cbd
       evidence: test a_secret_interpolated_into_a_volume_is_rejected_and_saved_nowhere
+    - id: f-061
+      date: "2026-11-29"
+      slice: fix-0015
+      severity: P2
+      category: testing
+      finding: crates/ship-daemon/tests/real_lifecycle.rs:181-226 — The real-Engine test exercises only restart, leaving start PROJECT with a never-healthy dependency untested despite brief DoD item 5 explicitly requiring both commands against a real Engine — Add a real-Engine stop/start case asserting health_check_failed, the dependency and dependent names, and that the dependent remains stopped.
+      status: open
+      cycle: 1
+      file: crates/ship-daemon/tests/real_lifecycle.rs
