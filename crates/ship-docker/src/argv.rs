@@ -112,12 +112,17 @@ impl ComposeProject {
     }
 }
 
-/// The files a Compose project is defined by: the project directory and
-/// one or more Compose files, all absolute paths.
+/// The files a Compose project is defined by: the project directory, one
+/// or more Compose files and the env files interpolation reads, all
+/// absolute paths.
+///
+/// An env file may hold secret values (ADR-0008 rule 7): only its path
+/// reaches argv, as `--env-file`, never what it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposeFiles {
     directory: PathBuf,
     files: Vec<PathBuf>,
+    env_files: Vec<PathBuf>,
 }
 
 impl ComposeFiles {
@@ -143,7 +148,30 @@ impl ComposeFiles {
                 )));
             }
         }
-        Ok(ComposeFiles { directory, files })
+        Ok(ComposeFiles {
+            directory,
+            files,
+            env_files: Vec::new(),
+        })
+    }
+
+    /// These files with `env_files` as the env files interpolation reads,
+    /// in order, later ones overriding earlier ones. Passing any stops
+    /// Compose reading the project directory's `.env` on its own; none
+    /// leaves Compose's default.
+    pub fn with_env_files(
+        mut self,
+        env_files: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<Self, DockerError> {
+        let env_files: Vec<PathBuf> = env_files.into_iter().collect();
+        if let Some(path) = env_files.iter().find(|p| !p.is_absolute()) {
+            return Err(DockerError::InvalidArgument(format!(
+                "`{}` is not an absolute path",
+                path.display()
+            )));
+        }
+        self.env_files = env_files;
+        Ok(self)
     }
 
     pub fn directory(&self) -> &Path {
@@ -152,6 +180,10 @@ impl ComposeFiles {
 
     pub fn files(&self) -> &[PathBuf] {
         &self.files
+    }
+
+    pub fn env_files(&self) -> &[PathBuf] {
+        &self.env_files
     }
 }
 
@@ -183,11 +215,15 @@ fn compose(project: &ComposeProject) -> Vec<OsString> {
     ]
 }
 
-/// [`compose`] plus the project directory and files.
+/// [`compose`] plus the project directory, env files and files.
 fn compose_with_files(project: &ComposeProject, files: &ComposeFiles) -> Vec<OsString> {
     let mut args = compose(project);
     args.push("--project-directory".into());
     args.push(files.directory.clone().into());
+    for env_file in &files.env_files {
+        args.push("--env-file".into());
+        args.push(env_file.clone().into());
+    }
     for file in &files.files {
         args.push("--file".into());
         args.push(file.clone().into());
@@ -879,5 +915,47 @@ mod tests {
                 Err(DockerError::InvalidArgument(_))
             ));
         }
+    }
+
+    #[test]
+    fn env_files_are_paths_before_the_files() {
+        let p = project();
+        let f = files()
+            .with_env_files([
+                PathBuf::from("/srv/ship/snap/.env"),
+                PathBuf::from("/srv/ship/rel/env/_interpolation.env"),
+            ])
+            .unwrap();
+        let args = strs(&compose_config(&p, &f).unwrap());
+        let at = |a: &str| args.iter().position(|x| x == a).unwrap();
+        assert_eq!(
+            args[at("--project-directory")..at("config")],
+            [
+                "--project-directory",
+                "/srv/ship/snap",
+                "--env-file",
+                "/srv/ship/snap/.env",
+                "--env-file",
+                "/srv/ship/rel/env/_interpolation.env",
+                "--file",
+                "/srv/ship/snap/compose.yaml",
+                "--file",
+                "/srv/ship/gen/override.json",
+            ]
+        );
+        for argv in [
+            compose_build(&p, &f, NO).unwrap(),
+            compose_up(&p, &f, NO, UpOptions::default()).unwrap(),
+        ] {
+            let n = strs(&argv).iter().filter(|a| *a == "--env-file").count();
+            assert_eq!(n, 2);
+            assert_safe(&argv);
+        }
+        let plain = strs(&compose_config(&p, &files()).unwrap());
+        assert!(!plain.iter().any(|a| a == "--env-file"), "{plain:?}");
+        assert!(matches!(
+            files().with_env_files([PathBuf::from("rel/x.env")]),
+            Err(DockerError::InvalidArgument(_))
+        ));
     }
 }

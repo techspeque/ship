@@ -53,6 +53,7 @@ use ship_store::{
     Deployment, NewAuditEvent, NewRelease, NewRoute, NewService, Service, SettingScope,
 };
 
+use crate::config::Interpolation;
 use crate::deploy::{
     Attempt, DeployJob, Deployed, Deployer, LABELS_FILE, LogForward, build_failure,
     create_release_dir, docker_failure, internal_docker, io_failure, literal, path_text, probe,
@@ -80,6 +81,9 @@ pub(crate) struct Checked {
     path: PathBuf,
     /// Sensitive: never logged or stored.
     config: ComposeConfig,
+    /// The variables the file was read with; `steps` writes them into the
+    /// release for `build` and `up`. Holds secret values.
+    interpolation: Interpolation,
     evaluation: Evaluation,
     fingerprint: String,
     services: Vec<String>,
@@ -100,8 +104,35 @@ pub fn fingerprint(file: &str, bytes: &[u8], items: &[String]) -> String {
     format!("sha256:{}", sha256_hex(canonical.to_string().as_bytes()))
 }
 
+/// The variable Compose names in "required variable NAME is missing a
+/// value" (a `${NAME:?…}` or `${NAME?…}` with nothing to give it), and
+/// nothing else of the message: the rest may be the author's text or, in
+/// another error, an interpolated value.
+fn missing_variable(stderr: &str) -> Option<&str> {
+    const AT: &str = "required variable ";
+    let start = stderr.find(AT)? + AT.len();
+    let rest = &stderr[start..];
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    (ship_core::config::check_name(name).is_ok() && rest[end..].starts_with(" is missing a value"))
+        .then_some(name)
+}
+
 fn config_failure(e: DockerError, file: &str) -> JobFailure {
     match e {
+        DockerError::ConfigFailed { stderr, .. } if missing_variable(stderr.expose()).is_some() => {
+            let name = missing_variable(stderr.expose()).unwrap_or_default();
+            JobFailure::new(
+                ErrorCode::InvalidRequest,
+                format!(
+                    "{file} needs the variable {name}, which has no value: set it with `ship vars \
+                     set` or `ship secrets set` for the project or its environment and push \
+                     again (a service's own values do not reach interpolation)"
+                ),
+            )
+        }
         DockerError::ConfigFailed { status, .. } => JobFailure::new(
             ErrorCode::InvalidRequest,
             format!(
@@ -132,12 +163,24 @@ pub(crate) async fn check(
         .parent()
         .map_or_else(|| snapshot.to_path_buf(), Path::to_path_buf);
     let project = ComposeProject::new(job.environment.id);
+    let interpolation = crate::config::interpolation(d, &job.environment).await?;
     ctx.log(&format!("reading {file} with docker compose config"))
         .await?;
-    let files = ComposeFiles::new(&directory, [path.clone()]).map_err(internal_docker)?;
-    let config = compose::config(d.docker(), &project, &files)
-        .await
-        .map_err(|e| config_failure(e, file))?;
+    if !interpolation.is_empty() {
+        ctx.log(&format!(
+            "interpolation gets the project's and the environment's {}",
+            interpolation.describe()
+        ))
+        .await?;
+    }
+    // Removed as soon as Compose has read it, whatever the result.
+    let scratch = interpolation.write_scratch(d.state_dir(), ctx.operation_id())?;
+    let files = ComposeFiles::new(&directory, [path.clone()])
+        .and_then(|f| f.with_env_files(crate::config::env_files(&directory, scratch.path())))
+        .map_err(internal_docker)?;
+    let config = compose::config(d.docker(), &project, &files).await;
+    drop(scratch);
+    let config = config.map_err(|e| config_failure(e, file))?;
     let services = config.service_names();
     if services.is_empty() {
         return Err(JobFailure::new(
@@ -150,6 +193,21 @@ pub(crate) async fn check(
             ErrorCode::InvalidRequest,
             format!("`{bad}` in {file} is not a service name Ship can use"),
         ));
+    }
+    // A secret interpolated into a build would be baked into the image or
+    // its history (ADR-0009 rule 5).
+    for name in &services {
+        let build = &config.expose()["services"][name.as_str()]["build"];
+        if let Some(secret) = interpolation.secret_in(build) {
+            return Err(JobFailure::new(
+                ErrorCode::ComposeRejected,
+                format!(
+                    "services.{name}.build in {file} holds the value of secret {secret} through \
+                     interpolation; a secret never goes into a build, where the image would keep \
+                     it: give it to the running service instead"
+                ),
+            ));
+        }
     }
     let bytes = fs::read(&path)
         .map_err(|e| io_failure(&e, "the daemon could not read the Compose file"))?;
@@ -195,6 +253,7 @@ pub(crate) async fn check(
         directory,
         path,
         config,
+        interpolation,
         evaluation,
         fingerprint,
         services,
@@ -436,7 +495,8 @@ fn ship_override(
 
 /// `sha256:<hex>` of the release's effective non-secret configuration
 /// (ADR-0007 rule 3): the file's fingerprint, its services and what Ship
-/// added, with the services' non-secret config.
+/// added, with the services' non-secret config and the interpolation
+/// variables' non-secret part.
 fn release_fingerprint(
     checked: &Checked,
     tagged: &BTreeMap<String, String>,
@@ -456,6 +516,7 @@ fn release_fingerprint(
         "read_only": read_only,
         "tagged": tagged.keys().collect::<Vec<_>>(),
         "config": config,
+        "interpolation": checked.interpolation.fingerprint(),
     });
     format!("sha256:{}", sha256_hex(canonical.to_string().as_bytes()))
 }
@@ -526,7 +587,16 @@ pub(crate) async fn steps(
     )?;
     let labels_path = dir.join(LABELS_FILE);
     write_file(&labels_path, override_text.as_bytes())?;
+    // The variables `validating` read the file with, for `build`, `up` and
+    // an undo that brings this release back.
+    let interpolation = checked.interpolation.write_release(&dir)?;
     let files = ComposeFiles::new(&checked.directory, [checked.path.clone(), labels_path])
+        .and_then(|f| {
+            f.with_env_files(crate::config::env_files(
+                &checked.directory,
+                interpolation.as_deref(),
+            ))
+        })
         .map_err(internal_docker)?;
     write_manifest(&dir, &files)?;
 
@@ -730,6 +800,39 @@ mod tests {
         assert_ne!(a, fingerprint("compose.yaml", b"b", &items));
         assert_ne!(a, fingerprint("other.yaml", b"a", &items));
         assert_ne!(a, fingerprint("compose.yaml", b"a", &[]));
+    }
+
+    #[test]
+    fn a_missing_variable_is_named_and_nothing_else() {
+        let said = "error while interpolating services.db.environment.MYSQL_PASSWORD: required \
+                    variable DB_PASSWORD is missing a value: set DB_PASSWORD, hint hunter2";
+        assert_eq!(missing_variable(said), Some("DB_PASSWORD"));
+        assert_eq!(
+            missing_variable("required variable _X1 is missing a value"),
+            Some("_X1")
+        );
+        for other in [
+            "",
+            "yaml: line 3: mapping values are not allowed here",
+            "required variable  is missing a value",
+            "required variable 1A is missing a value",
+            "required variable A-B is missing a value",
+            "required variable DB_PASSWORD was hunter2",
+        ] {
+            assert_eq!(missing_variable(other), None, "{other}");
+        }
+        let failure = config_failure(
+            DockerError::ConfigFailed {
+                status: std::os::unix::process::ExitStatusExt::from_raw(256),
+                stderr: ship_core::SecretValue::new(said),
+            },
+            "compose.yaml",
+        );
+        assert_eq!(failure.code, ErrorCode::InvalidRequest);
+        let m = &failure.message;
+        assert!(m.contains("variable DB_PASSWORD"), "{m}");
+        assert!(!m.contains("hunter2"), "{m}");
+        assert!(!m.contains("MYSQL_PASSWORD"), "{m}");
     }
 
     #[test]

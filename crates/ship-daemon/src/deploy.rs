@@ -135,18 +135,35 @@ pub fn release_files(state_dir: &Path, release: ReleaseId) -> Result<ComposeFile
         .iter()
         .map(|f| f.as_str().map(PathBuf::from).ok_or_else(bad))
         .collect::<Result<_, _>>()?;
-    ComposeFiles::new(directory, files)
+    // The interpolation env files (fix-0012); none before them. One that
+    // is gone (pruned with the release's env files) is left out, so
+    // Compose names a variable it then lacks rather than a missing file.
+    let env_files: Vec<PathBuf> = match &v["env_files"] {
+        Value::Null => Vec::new(),
+        Value::Array(list) => list
+            .iter()
+            .map(|f| f.as_str().map(PathBuf::from).ok_or_else(bad))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|p| p.exists())
+            .collect(),
+        _ => return Err(bad()),
+    };
+    ComposeFiles::new(directory, files)?.with_env_files(env_files)
 }
 
-/// Writes `files` as the [`FILES_FILE`] of the release in `dir`.
+/// Writes `files` as the [`FILES_FILE`] of the release in `dir`: paths
+/// only, never what an env file holds.
 pub(crate) fn write_manifest(dir: &Path, files: &ComposeFiles) -> Result<(), JobFailure> {
     let text = |p: &Path| path_text(p).map(Value::String);
-    let list: Vec<Value> = files
-        .files()
-        .iter()
-        .map(|f| text(f))
-        .collect::<Result<_, _>>()?;
-    let manifest = json!({ "directory": text(files.directory())?, "files": list });
+    let list = |paths: &[PathBuf]| -> Result<Vec<Value>, JobFailure> {
+        paths.iter().map(|f| text(f)).collect()
+    };
+    let manifest = json!({
+        "directory": text(files.directory())?,
+        "files": list(files.files())?,
+        "env_files": list(files.env_files())?,
+    });
     write_file(&dir.join(FILES_FILE), manifest.to_string().as_bytes())
 }
 
