@@ -206,6 +206,16 @@ pub async fn start(config: &Config) -> Result<Running, DaemonError> {
         .await
         .map_err(DaemonError::Store)?;
 
+    // Before the interruption below changes any operation and before the
+    // observer's first round records anything: the last moment a daemon
+    // was watching each environment (f-063).
+    let marks = match boot::watched_marks(&store).await {
+        Ok(marks) => marks,
+        Err(e) => {
+            store.close().await;
+            return Err(DaemonError::Store(e));
+        }
+    };
     // Before anything is served: what a previous daemon left in flight is
     // ended, never resumed (ADR-0011 rule 8).
     let interrupted = match queue::recover(&store).await {
@@ -292,15 +302,6 @@ pub async fn start(config: &Config) -> Result<Running, DaemonError> {
         uploads,
         Arc::clone(&deployer),
     );
-    // Before the observer's first round records anything: the last moment
-    // a daemon was watching each environment.
-    let marks = match boot::watched_marks(&store).await {
-        Ok(marks) => marks,
-        Err(e) => {
-            store.close().await;
-            return Err(DaemonError::Store(e));
-        }
-    };
     let (boot, boot_checked) = boot::spawn(queue.clone(), deployer, marks, config.recover);
     let observer = observe::spawn_observer(
         store.clone(),

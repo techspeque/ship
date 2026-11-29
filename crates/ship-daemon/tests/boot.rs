@@ -406,6 +406,57 @@ async fn a_dependent_docker_started_too_early_is_restarted_alone_in_order() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_operation_left_unfinished_does_not_move_the_watched_mark() {
+    let (mut f, db, app) = fixture(quick()).await;
+    // A non-deployment operation the previous daemon left in flight: the
+    // next start interrupts it, which must not count as watching (f-063).
+    let op = f
+        .store()
+        .create_operation(&NewOperation {
+            idempotency_key: "left",
+            kind: "restart",
+            environment_id: Some(f.env.id),
+        })
+        .await
+        .unwrap()
+        .operation
+        .id;
+    f.store()
+        .advance_operation(op, OperationPhase::Deploying)
+        .await
+        .unwrap();
+    docker_started_both(&f, &db, &app, "unhealthy").await;
+    let healthy = json!({
+        "Id": APP_ID,
+        "Name": format!("/{}-app-1", f.env.compose_project()),
+        "RestartCount": 0,
+        "State": state("running", Some("healthy"), now()),
+        "Config": { "Labels": {
+            "com.docker.compose.project": f.env.compose_project(),
+            "com.docker.compose.service": "app",
+            "com.docker.compose.depends_on": "db:service_healthy:false",
+            "dev.ship.project": f.project.id.to_string(),
+            "dev.ship.environment": f.env.id.to_string(),
+            "dev.ship.service": app.id.to_string(),
+            "dev.ship.release": f.rel.to_string(),
+        }},
+    });
+    f.control("app.started.json", &healthy.to_string());
+
+    f.restart_daemon().await;
+
+    let left = f.store().get_operation(op).await.unwrap();
+    assert_eq!(left.phase, OperationPhase::Interrupted, "{left:?}");
+    let ops = f.recover_operations().await;
+    assert_eq!(ops.len(), 1, "{ops:?}");
+    assert_eq!(ops[0].phase, OperationPhase::Succeeded, "{:?}", ops[0]);
+    let mutations = f.mutations();
+    assert_eq!(mutations.len(), 2, "{mutations:?}");
+    assert!(mutations[0].ends_with("[stop][--][app]"), "{mutations:?}");
+    assert!(mutations[1].ends_with("[start][--][app]"), "{mutations:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dependent_that_stays_failing_is_tried_a_bounded_number_of_times() {
     let (mut f, db, app) = fixture(quick()).await;
     docker_started_both(&f, &db, &app, "unhealthy").await;
