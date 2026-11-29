@@ -805,3 +805,12 @@ findings:
       file: crates/ship/tests/cli_to.rs
       commit: 4f705f66cd85213c9ea40e4753ab0ad0c624ac46
       evidence: crates/ship/tests/cli_to.rs:193
+    - id: f-069
+      date: "2026-11-29"
+      slice: feat-0003
+      severity: P2
+      category: behavior
+      finding: 're-raise f-067: crates/ship/src/open.rs:83 — after probing the selected local socket, open still calls local() and opens the independent --port/default listener without tying it to that target. Reproduced with separate lab.sock and TCP healthz responders: open --to lab --port <unrelated-port> --no-browser exits 0 and prints the unrelated listener URL. Route the opened UI to the configured local target, preserving behavior without --to.'
+      status: open
+      cycle: 2
+      file: crates/ship/src/open.rs
