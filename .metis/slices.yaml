@@ -72,4 +72,9 @@ slices:
       coded: false
       reviewed: false
       review_cycles: 0
+      blocked_by:
+        - fix-0013
+        - fix-0014
+        - feat-0002
+        - feat-0003
       created: ""
