@@ -519,3 +519,17 @@ slices:
       review_cycles: 1
       notes: 'Gate finding G-1 (.metis/briefs/phase-1-gate.md, run 1). ADR-0005 rule 2 and ws-1.4 say a default-excluded path is included only when the operator names it, but crates/ship/src/push.rs:138 calls scan(&root, &Options::default()), Options.include (crates/ship-source/src/scan.rs:54) is never set, and ship push has no flag for it. Effect at the gate: the real Compose project needs its .npmrc (no credential in it) and its .git build context, neither can be sent, so it does not build. Give ship push a way for the operator to name excluded paths to send, per ADR-0005; the paths named are shown in the push output; nothing excluded is sent unless named. Decide in the brief whether the naming is per push only or also remembered per project, and say why. Tests: a named excluded file and a named excluded directory arrive on the daemon; an unnamed one does not; -o json output keeps matching its fixtures or the fixture change is deliberate and recorded in docs/contracts/cli-json.md.'
       created: "2026-11-28"
+    - id: fix-0012
+      title: Compose interpolation gets no variables from Ship config values and secrets
+      type: fix
+      priority: p1
+      risk: high
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-1-plan.md
+      plan_section: 'Workstream 1.8: Compose import under the trust profile'
+      coded: true
+      reviewed: true
+      review_cycles: 1
+      notes: 'Gate finding G-2 (.metis/briefs/phase-1-gate.md, run 1). ADR-0009 rule 5 says config values and secrets are passed to Compose, but compose config (crates/ship-daemon/src/compose_import.rs:138) and up run with no variables from them; they reach only per-service env files (crates/ship-daemon/src/config.rs:514). A Compose file that interpolates ${DB_PASSWORD:?...} fails invalid_request in validating, so the real Compose project cannot deploy unedited. Decided by the Human on 2026-11-28: fix it now, so that a project''s config values and secrets feed Compose interpolation for config and up. ADR-0008 rule 7 treats interpolated output as sensitive: the interpolated file and any compose output that could carry a secret must not reach logs, events, API responses, error messages or process argument lists; pass the variables by environment or a 0600 file the daemon owns, never argv. Tests with a planted secret: a file using ${VAR:?msg} deploys once the secret is set; a missing variable fails with a message naming the variable and not any value; the planted value is in no operation log, event, API response or argv. If this contradicts an ADR as written, stop and ask.'
+      created: "2026-11-28"
