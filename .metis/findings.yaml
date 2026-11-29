@@ -766,6 +766,9 @@ findings:
       severity: P2
       category: behavior
       finding: 'crates/ship-daemon/src/deploy.rs:1017 — Content tags derived from image inspect Id are not stable for unchanged builds on the real Engine (28.1.1, Compose 2.35.1): the OCI index IDs differ while Config and RootFS are identical, so no-change pushes recreate the built container. Both required acceptance tests fail: real_compose_import.rs:241 (a_push_with_no_change_recreates_nothing_and_a_change_only_its_service) and real_deploy.rs:326 (real_a_push_with_no_change_keeps_the_container). Make unchanged builds retain stable runtime image identity in both deployment paths, preserving immutable release references, and make both real-Engine tests pass.'
-      status: open
+      status: resolved
+      resolved_by: commit 935d22c3826e; test a_push_with_no_change_recreates_nothing_and_a_change_only_its_service; real_a_push_with_no_change_keeps_the_container
       cycle: 1
       file: crates/ship-daemon/src/deploy.rs
+      commit: 935d22c3826ecec2b12029fce18c39c206be4973
+      evidence: test a_push_with_no_change_recreates_nothing_and_a_change_only_its_service; real_a_push_with_no_change_keeps_the_container
