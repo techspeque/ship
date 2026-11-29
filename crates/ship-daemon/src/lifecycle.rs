@@ -551,7 +551,7 @@ fn unmet_dependency(
     let (dep, (condition, state, held)) = unmet.into_iter().next()?;
     let running = |service: &&str| {
         matches!(
-            of(*service),
+            of(service),
             Some(Observation::Reachable {
                 container: ContainerState::Running,
                 ..
