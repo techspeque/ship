@@ -195,18 +195,25 @@ pub(crate) async fn check(
         ));
     }
     // A secret interpolated into a build would be baked into the image or
-    // its history (ADR-0009 rule 5).
+    // its history (ADR-0009 rule 5); into an image reference it would reach
+    // docker's argv and the release's recorded images (ADR-0008 rule 7).
+    const SECRET_FREE: [(&str, &str); 2] = [
+        ("build", "a build, where the image would keep it"),
+        ("image", "an image reference, which Ship passes to docker and records"),
+    ];
     for name in &services {
-        let build = &config.expose()["services"][name.as_str()]["build"];
-        if let Some(secret) = interpolation.secret_in(build) {
-            return Err(JobFailure::new(
-                ErrorCode::ComposeRejected,
-                format!(
-                    "services.{name}.build in {file} holds the value of secret {secret} through \
-                     interpolation; a secret never goes into a build, where the image would keep \
-                     it: give it to the running service instead"
-                ),
-            ));
+        for (field, why) in SECRET_FREE {
+            let value = &config.expose()["services"][name.as_str()][field];
+            if let Some(secret) = interpolation.secret_in(value) {
+                return Err(JobFailure::new(
+                    ErrorCode::ComposeRejected,
+                    format!(
+                        "services.{name}.{field} in {file} holds the value of secret {secret} \
+                         through interpolation; a secret never goes into {why}: give it to the \
+                         running service instead"
+                    ),
+                ));
+            }
         }
     }
     let bytes = fs::read(&path)

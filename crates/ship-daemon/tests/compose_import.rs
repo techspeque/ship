@@ -1235,3 +1235,34 @@ services:
     let scratch = f.state.join("interpolation");
     assert_eq!(fs::read_dir(scratch).unwrap().count(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_interpolated_into_an_image_reference_is_rejected() {
+    let f = fixture().await;
+    let source = "\
+services:
+  web:
+    build: .
+    image: app:${DB_PASSWORD}
+";
+    let files = [("compose.yaml", source), ("Dockerfile", "FROM scratch\n")];
+    let rev = upload(&f, "app", &files).await;
+    set_entry(&f, "secrets", "DB_PASSWORD", SECRET, true, "s1").await;
+    let model = json!({ "name": "x", "services": { "web": {
+        "build": { "context": "@SNAP@", "dockerfile": "Dockerfile" },
+        "image": format!("app:{SECRET}"),
+    }}});
+    f.config(rev, &model).await;
+    let op = deploy_revision(&f, "app", "d1", rev, true).await;
+    assert_failed(&op, "compose_rejected", OperationPhase::Validating);
+    let why = op.failure_message.clone().unwrap_or_default();
+    assert!(why.contains("services.web.image"), "{why}");
+    assert!(why.contains("secret DB_PASSWORD"), "{why}");
+    assert!(!why.contains(SECRET), "{why}");
+    assert_eq!((f.count("build"), f.count("up")), (0, 0));
+    for line in f.invocations() {
+        assert!(!line.contains(SECRET), "{line}");
+    }
+    let env = environment(&f, "app").await;
+    assert!(f.store().list_deployments(env.id).await.unwrap().is_empty());
+}
