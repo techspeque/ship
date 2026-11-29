@@ -772,3 +772,12 @@ findings:
       file: crates/ship-daemon/src/deploy.rs
       commit: 935d22c3826ecec2b12029fce18c39c206be4973
       evidence: test a_push_with_no_change_recreates_nothing_and_a_change_only_its_service; real_a_push_with_no_change_keeps_the_container
+    - id: f-066
+      date: "2026-11-29"
+      slice: feat-0002
+      severity: P2
+      category: security
+      finding: 'crates/ship-daemon/src/exec.rs:75 — ExecRequest deserialization errors are returned verbatim without redaction. Reproduced with registered secret review-secret-729 and POST body {"command":"review-secret-729"}: HTTP 400 includes invalid type: string "review-secret-729". This violates the brief requirement that no known secret appear in an API response. Return a value-free validation error or redact the error with the queue redactor before responding, and add a regression test for malformed command bodies containing a registered secret.'
+      status: open
+      cycle: 1
+      file: crates/ship-daemon/src/exec.rs
