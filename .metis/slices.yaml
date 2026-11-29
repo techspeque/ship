@@ -10,7 +10,7 @@ slices:
       plan: .metis/plans/phase-1-plan.md
       plan_section: 'Workstream 1.8: Compose import under the trust profile'
       coded: true
-      reviewed: false
+      reviewed: true
       review_cycles: 0
       notes: 'Gate advisory A-2 (.metis/briefs/phase-1-gate.md, run 1): a GPU reservation with count: all is shown as count -1 in the confirm item of ship push. Show it as all, in text and in -o json if the item is there; a numeric count is unchanged. Test both.'
       created: "2026-11-28"
