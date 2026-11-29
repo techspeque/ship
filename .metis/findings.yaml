@@ -733,3 +733,12 @@ findings:
       status: open
       cycle: 1
       file: crates/ship-daemon/src/boot.rs
+    - id: f-063
+      date: "2026-11-29"
+      slice: feat-0004
+      severity: P2
+      category: behavior
+      finding: crates/ship-daemon/src/lib.rs:297 — watched_marks runs after queue::recover at line 211 has marked unfinished operations interrupted with a fresh updated_at. For an unfinished non-deployment operation, boot::watched_marks therefore treats this startup as the last watched time and rejects containers Docker started during downtime; the interrupted-deployment guard does not apply. Capture the pre-start watched marks before interruption bookkeeping updates operation timestamps and add a restart regression with an unfinished non-deployment operation.
+      status: open
+      cycle: 1
+      file: crates/ship-daemon/src/lib.rs
