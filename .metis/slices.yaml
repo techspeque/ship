@@ -1,2 +1,16 @@
 version: 1
-slices: []
+slices:
+    - id: chore-0001
+      title: CI on pull requests to main only; docs-only changes skipped; fuzz weekly
+      type: chore
+      priority: p1
+      risk: low
+      coder: claude-code/opus-5-5
+      reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-0-plan.md
+      plan_section: 'Workstream 0.9: Release pipeline and install script'
+      coded: false
+      reviewed: false
+      review_cycles: 0
+      notes: 'Decided by the Human on 2026-11-30. The brief is written and committed (.metis/briefs/<this slice>.md): follow it.'
+      created: "2026-11-30"
