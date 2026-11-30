@@ -489,3 +489,55 @@ keeps them); role and database `noted` in the gate Postgres; data in
 only. On B, project `ollama` running. Daemons, units and Docker
 untouched.
 
+### Decisions before run 2 (the Human, 2026-11-30)
+
+- Run 2 is on release candidate v0.0.5-rc.1 (commit 3ff867e5c61e). The
+  Human installed it on both gate hosts and restarted the daemons; the
+  laptop client was installed with `install.sh --version v0.0.5-rc.1`.
+  All three report that version.
+- **No reboot in run 2.** Decided by the Human on 2026-11-30. Recovery
+  after a host reboot (feat-0004) is therefore not observed on a gate
+  host in this run. Its evidence is the real-Docker test
+  `tests/real_reboot.rs`, which restarts the Engine in CI. G-3's other
+  half, `ship restart PROJECT` in dependency order (fix-0015), is run on
+  host A.
+- Unchanged from 2026-11-28: no soak (scenario 6 dropped), no P3 memory
+  bound, `ship open --to` on a local target accepted as it is (f-069
+  waived, revisit in Phase 2).
+
+## Run 2 plan
+
+Same hosts, targets and rules as run 1 ("Rules for this run" above): no
+sudo, no reboot, no restart of Docker or the ship service, nothing
+changed that Ship did not create, the workload repositories not edited,
+test secrets generated for the run and written nowhere here. Every
+client command runs from the laptop with stdin from `/dev/null` and no
+terminal, unless a step says otherwise.
+
+What run 2 must show, in this order:
+
+| # | Check | Fix under test | Passes when |
+|---|---|---|---|
+| R1 | Versions and inventory | — | laptop and both daemons report 0.0.5-rc.1; a full `docker inspect` inventory of both hosts is taken before anything else; the workloads left by run 1 (`noted`, `gate-postgres`, `ts-standin`, `ollama`) are as `ship status` says after the upgrade, and the database check query still returns `1000|be085558892206685ba98ee641233a55` |
+| R2 | The decided `tradeoff-studio`, unedited, pushed to host A and serving | fix-0011, fix-0012 | the repository is not changed; `.npmrc` and `.git` are named for the snapshot with what fix-0011 added; both MySQL passwords reach Compose interpolation from Ship secrets with what fix-0012 added; the push ends `succeeded`, `db` and `studio` are `healthy`, and `GET /healthz` answers `"status":"ok"` with `"db":"ok"`. If its port is the stand-in's, `ts-standin` is stopped first and that is recorded |
+| R3 | `ship restart tradeoff-studio` | fix-0015 | services restart in dependency order (the events or container start times show `db` healthy before `studio` starts), and `/healthz` is `ok` afterwards. This is the command that reproduced G-3 in run 1 |
+| R4 | A push with no change | fix-0013 | for `tradeoff-studio` and `gate-postgres`: container ids and `State.StartedAt` identical before and after, the push `succeeded`, the check query unchanged. P1 is measured again on the same pushes (under 30 s) |
+| R5 | GPU confirm text | fix-0014 | a push of the Ollama file without `--confirm` exits 3, deploys nothing, and the device item reads `count all`, not `count -1`. The running `ollama` is not redeployed |
+| R6 | A one-off command | feat-0002 | the `noted` schema migration runs through Ship's own command, with its output and exit code, in place of run 1's `docker exec`; a failing command reports its exit code |
+| R7 | `--to` on every client command | feat-0003 | each read command (`host`, `projects`, `status`, `deployments`, `logs`, and the others the help lists) answers for `core` and for `compute` with `--to`, the current target unchanged throughout |
+| R8 | Scenario 10 again | — | the inventory after the run: every object Ship did not create identical to R1's, on both hosts |
+| R9 | Scenario 11 again | — | every `-o json` output produced in this run matches its fixture, new fixtures of the fix slices included; no test secret of this run in any captured output or in the daemon journals |
+
+Not repeated, having passed in run 1 with no fix touching them:
+scenarios 1 (the install itself), 3, 5, 7, 8, 9, and P2, P3. Not run, on
+the Human's decisions: scenario 6 and any reboot (scenario 4 and the
+reboot parts of 3 and 10 stand on run 1's evidence).
+
+After R2 passes, `ts-standin` is removed with `ship remove --confirm`
+(it was only ever a stand-in) and that is recorded.
+
+A defect is a finding with file:line, expected and actual; no product
+code is changed. A step that needs root or a person is PENDING (Human)
+with its exact command. The report goes below as "Run 2", scenario by
+scenario with times, commands, exit codes and what was observed, then a
+status table. The slice is not flipped: the verdict is the Human's.
