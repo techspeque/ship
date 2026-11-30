@@ -42,8 +42,9 @@ same commit:
    - installs what it published with the documented command.
 
 The same workflow runs what CI leaves to the release, and publishes
-nothing if one fails: the workspace tests on the musl target, the unpacker
-fuzz run (five minutes), and the installer's self-test on macOS.
+nothing if one fails: the workspace tests on the musl target and the
+installer's self-test on macOS. The unpacker fuzz run (five minutes) is
+`.github/workflows/fuzz.yml`, weekly and on demand, not part of a release.
 
 `workflow_dispatch` (Actions → release → Run workflow) is a dry run: it
 builds, checks and writes the SBOM and checksums, and stops before signing
@@ -105,6 +106,6 @@ and a stub cosign: in CI on Linux, in the release workflow on macOS.
 
 ## Dependency audit
 
-The CI job `verify` (see `CONTRIBUTING.md`) runs the audit on every push,
-not only at release time. A release tag is cut from a commit whose CI is
-green.
+The CI job `verify` (see `CONTRIBUTING.md`) runs the audit on every pull
+request to `main` that changes more than documents, not only at release
+time. A release tag is cut from a commit whose CI is green.

@@ -27,6 +27,11 @@ cargo run -p ship -- --version  # run the binary
 3. `cargo clippy --workspace --all-targets -- -D warnings`
 4. `cargo test --workspace`
 
+CI (`.github/workflows/ci.yml`) runs on pull requests to `main` only, not
+on pushes, and not at all when a pull request changes only documents
+(`.metis/**` and Markdown files). The unpacker fuzz run is
+`.github/workflows/fuzz.yml`, weekly.
+
 ## The UI
 
 `web/` is Svelte 5, TypeScript, Vite and Tailwind. `npm run build` writes

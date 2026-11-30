@@ -94,4 +94,55 @@ None yet.
 
 ## Report
 
-(the coder's)
+**Files changed:** `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
+`.github/workflows/fuzz.yml` (new), `README.md`, `CONTRIBUTING.md`,
+`docs/release.md`. ADR-0001 and ADR-0012 not changed: no rule in either
+states the old trigger behaviour (ADR-0012 rules 1, 5, 6 say only "CI").
+
+**Trigger block (`ci.yml`):**
+
+```yaml
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '.metis/**'
+      - '**.md'
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+```
+
+No `push` trigger, so no run on any branch push, `main` included. Jobs,
+names and steps unchanged.
+
+**paths-ignore — what is ignored and why.** Searched every tracked file
+outside `*.md` and `.metis/**` for reads of documents (`include_str!`,
+`read_to_string`, `readFileSync`, `?raw`, `CARGO_MANIFEST_DIR`, `README`,
+`.md`, `docs/`, `.metis/`, manifest `readme` fields). Result: no test or
+check in `ci.yml` reads a repository document. The hits are comments
+(`docs/contracts/cli-json.md`, `docs/secrets.md`, `docs/service.md`),
+tests that write their own `README.md` into a temp tree
+(`ship-source/tests/pack.rs`, `unpack.rs`, `ship-core/src/deploy.rs`), and
+`include_str!` of JSON/JSONL fixtures, SQL migrations, `Cargo.toml` and
+`fake-docker.sh`, none of which is ignored. The only document a workflow
+reads is `README.md`, packaged by `release.yml`, which runs on tags and is
+unaffected. `.metis/**` holds only Markdown in git. So the exception list
+is empty: all of `.metis/**` and `**.md` are ignored.
+
+**Fuzz:** the `fuzz` job moved unchanged into `fuzz.yml` (`schedule`
+Mondays 04:00 UTC, `workflow_dispatch`); removed from `release.yml` and
+from `publish.needs`. `musl` and `macos` jobs and the four-target build
+matrix (both macOS targets) in `release.yml` are unchanged.
+
+**Validation:** `actionlint` is not installed; running a YAML parser
+(python/ruby) needed approval not available in this session, so the files
+were checked by a careful read of the diff (indentation, keys, the
+`needs` list, no dangling `fuzz` reference).
+
+**Note for the Human:** if `ci` jobs are required status checks on
+`main`, a documents-only pull request will show them as pending, since
+`paths-ignore` skips the whole workflow.
+
+**Verify:** see `metis verify --post` below.

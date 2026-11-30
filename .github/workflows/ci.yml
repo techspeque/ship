@@ -1,18 +1,25 @@
 name: ci
 
-# Two jobs per push. A pull request shows the run of its head commit; there
-# is no pull_request trigger, which would run everything a second time.
-# The musl tests, the unpacker fuzz run and macOS are checked by
-# release.yml, on every release candidate and dry run.
+# Two jobs per pull request to main, and nothing else: no run on a push to
+# any branch, none on main after a merge (release.yml checks the tagged
+# commit). A pull request that changes only documents (`.metis/**` and
+# Markdown files) starts no run; no test or check reads a document, so none
+# is excepted. The musl tests and macOS are checked by release.yml, on
+# every release candidate and dry run; the unpacker fuzz run is fuzz.yml,
+# weekly.
 on:
-  push:
-    branches: [main, 'feature/**', 'fix/**']
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '.metis/**'
+      - '**.md'
 
 permissions:
   contents: read
 
+# One run per pull request; a new push to it cancels the superseded run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
