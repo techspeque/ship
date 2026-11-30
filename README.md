@@ -47,7 +47,7 @@ Only what CI builds and tests is claimed:
 
 | Platform     | Role             | CI                                                                                                                                                                  |
 |--------------|------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| linux amd64  | daemon and client | on every push: build, lint, unit tests, dependency audit, `install.sh` self-test; real sshd, real systemd and real Docker Engine tests. On every release candidate: the tests on the musl target, the unpacker fuzz run, the static release build run with no libraries and no network |
+| linux amd64  | daemon and client | on every pull request to `main` that changes more than documents: build, lint, unit tests, dependency audit, `install.sh` self-test; real sshd, real systemd and real Docker Engine tests. On every release candidate: the tests on the musl target, the static release build run with no libraries and no network. Weekly: the unpacker fuzz run |
 | linux arm64  | daemon and client | on every release candidate: static release build run with no libraries and no network                                                                               |
 | macOS arm64  | client           | on every release candidate: release build, `ship --version`; `install.sh` self-test                                                                                 |
 | macOS amd64  | client           | release build only (cross-compiled; not run in CI)                                                                                                                  |
