@@ -65,8 +65,8 @@ defect is a finding with file:line, expected and actual.
 ## Evidence criteria
 
 - [x] All phase slices coded and reviewed (ws-1.1..1.14, fix-0007..0010 archived; open: advisories f-055, f-056)
-- [ ] Cross-module integration tests pass — run 1: scenario 2 fails for the decided Compose workload (G-1, G-2); 4, 6, 9 and the reboot parts of 3 and 10 are PENDING (Human)
-- [x] No interface mismatches at seam points — every `-o json` output produced matches its fixture; `status-interrupted.json` not produced yet
+- [ ] Cross-module integration tests pass — run 1: scenario 2 fails for the decided Compose workload (G-1, G-2); 4, 6, 9 and the reboot parts of 3 and 10 are PENDING (Human); run 2 (v0.0.5-rc.1): R1–R9 PASS, `tradeoff-studio` deployed unedited; new finding G-4 (P2 proposed)
+- [x] No interface mismatches at seam points — every `-o json` output produced matches its fixture; `status-interrupted.json` not produced yet; run 2: all outputs match, the exec fixtures included; `status-interrupted.json` and `status-recovery-failed.json` not produced in run 2
 - [ ] Performance/resource usage acceptable — P1, P2 measured and within; P3 measured, no bound in the plan
 
 ## Report
@@ -489,3 +489,321 @@ keeps them); role and database `noted` in the gate Postgres; data in
 only. On B, project `ollama` running. Daemons, units and Docker
 untouched.
 
+### Decisions before run 2 (the Human, 2026-11-30)
+
+- Run 2 is on release candidate v0.0.5-rc.1 (commit 3ff867e5c61e). The
+  Human installed it on both gate hosts and restarted the daemons; the
+  laptop client was installed with `install.sh --version v0.0.5-rc.1`.
+  All three report that version.
+- **No reboot in run 2.** Decided by the Human on 2026-11-30. Recovery
+  after a host reboot (feat-0004) is therefore not observed on a gate
+  host in this run. Its evidence is the real-Docker test
+  `tests/real_reboot.rs`, which restarts the Engine in CI. G-3's other
+  half, `ship restart PROJECT` in dependency order (fix-0015), is run on
+  host A.
+- Unchanged from 2026-11-28: no soak (scenario 6 dropped), no P3 memory
+  bound, `ship open --to` on a local target accepted as it is (f-069
+  waived, revisit in Phase 2).
+
+## Run 2 plan
+
+Same hosts, targets and rules as run 1 ("Rules for this run" above): no
+sudo, no reboot, no restart of Docker or the ship service, nothing
+changed that Ship did not create, the workload repositories not edited,
+test secrets generated for the run and written nowhere here. Every
+client command runs from the laptop with stdin from `/dev/null` and no
+terminal, unless a step says otherwise.
+
+What run 2 must show, in this order:
+
+| # | Check | Fix under test | Passes when |
+|---|---|---|---|
+| R1 | Versions and inventory | — | laptop and both daemons report 0.0.5-rc.1; a full `docker inspect` inventory of both hosts is taken before anything else; the workloads left by run 1 (`noted`, `gate-postgres`, `ts-standin`, `ollama`) are as `ship status` says after the upgrade, and the database check query still returns `1000|be085558892206685ba98ee641233a55` |
+| R2 | The decided `tradeoff-studio`, unedited, pushed to host A and serving | fix-0011, fix-0012 | the repository is not changed; `.npmrc` and `.git` are named for the snapshot with what fix-0011 added; both MySQL passwords reach Compose interpolation from Ship secrets with what fix-0012 added; the push ends `succeeded`, `db` and `studio` are `healthy`, and `GET /healthz` answers `"status":"ok"` with `"db":"ok"`. If its port is the stand-in's, `ts-standin` is stopped first and that is recorded |
+| R3 | `ship restart tradeoff-studio` | fix-0015 | services restart in dependency order (the events or container start times show `db` healthy before `studio` starts), and `/healthz` is `ok` afterwards. This is the command that reproduced G-3 in run 1 |
+| R4 | A push with no change | fix-0013 | for `tradeoff-studio` and `gate-postgres`: container ids and `State.StartedAt` identical before and after, the push `succeeded`, the check query unchanged. P1 is measured again on the same pushes (under 30 s) |
+| R5 | GPU confirm text | fix-0014 | a push of the Ollama file without `--confirm` exits 3, deploys nothing, and the device item reads `count all`, not `count -1`. The running `ollama` is not redeployed |
+| R6 | A one-off command | feat-0002 | the `noted` schema migration runs through Ship's own command, with its output and exit code, in place of run 1's `docker exec`; a failing command reports its exit code |
+| R7 | `--to` on every client command | feat-0003 | each read command (`host`, `projects`, `status`, `deployments`, `logs`, and the others the help lists) answers for `core` and for `compute` with `--to`, the current target unchanged throughout |
+| R8 | Scenario 10 again | — | the inventory after the run: every object Ship did not create identical to R1's, on both hosts |
+| R9 | Scenario 11 again | — | every `-o json` output produced in this run matches its fixture, new fixtures of the fix slices included; no test secret of this run in any captured output or in the daemon journals |
+
+Not repeated, having passed in run 1 with no fix touching them:
+scenarios 1 (the install itself), 3, 5, 7, 8, 9, and P2, P3. Not run, on
+the Human's decisions: scenario 6 and any reboot (scenario 4 and the
+reboot parts of 3 and 10 stand on run 1's evidence).
+
+After R2 passes, `ts-standin` is removed with `ship remove --confirm`
+(it was only ever a stand-in) and that is recorded.
+
+A defect is a finding with file:line, expected and actual; no product
+code is changed. A step that needs root or a person is PENDING (Human)
+with its exact command. The report goes below as "Run 2", scenario by
+scenario with times, commands, exit codes and what was observed, then a
+status table. The slice is not flipped: the verdict is the Human's.
+
+### Run 2 — 2026-11-30, v0.0.5-rc.1
+
+Coder's evidence; the verdict is the Human's. Release candidate
+v0.0.5-rc.1 (commit 3ff867e5c61e) on both gate hosts and the laptop
+client; branch `feature/phase-1-push`. Run by the agent from the laptop,
+17:49–17:57Z, with stdin from `/dev/null` and no terminal; every client
+command named its target with `--to core` or `--to compute` (current
+target `compute` throughout). Over ssh only reads (`docker inspect`,
+`docker events`, `journalctl`, GET on the daemon socket) and one
+`docker run --rm` of `busybox:1.37` reading the sentinel volume read-only,
+as in run 1. No sudo, no reboot, no restart of Docker or the ship service.
+Test secrets: two 32-hex values generated with `openssl rand -hex 16`
+for this run. Evidence is kept outside the repository.
+
+#### R1: versions and inventory — PASS
+
+- 17:49:00Z `ship --version`: laptop `ship 0.0.5-rc.1 (commit 3ff867e5c61e, macos-aarch64)`;
+  over ssh on both hosts `ship 0.0.5-rc.1 (commit 3ff867e5c61e, linux-x86_64)`.
+  `ship host --to core|compute -o json`: `version` `0.0.5-rc.1`,
+  `api_version` `v1`, `docker.status` `ready`. Daemons: host A started
+  17:21:01 GMT, host B 17:21:11 GMT, `NRestarts=0`.
+- 17:49:07–17:49:08Z full inventory of both hosts before anything else:
+  `docker inspect` of every container, `docker network inspect` of every
+  network, `docker volume inspect` of every volume, image list, TCP
+  listeners. Host A: 4 containers, 3 Ship networks, 1 Ship volume, all
+  with Ship's labels; `bridge`, `host`, `none`. Host B: Ollama (Ship),
+  `ship-gate-sentinel` container and volume, the same three networks.
+  17:49:25Z sentinel `/data/seed` sha256 `484211ae…838c24`, equal to the
+  Phase 0 record.
+- `ship status -o json` for run 1's workloads (17:49Z), and what they
+  serve:
+
+  ```
+  noted          web       running_unverified  restarts 0  GET /api/health → {"status":"ok","release":"local"}
+  gate-postgres  postgres  healthy             restarts 0  check query → 1000|be085558892206685ba98ee641233a55
+  ts-standin     db, studio healthy            restarts 0  GET /healthz → {"status":"ok","version":"dev","db":"ok"}
+  ollama         ollama    running_unverified  restarts 0  GET /api/version → {"version":"0.33.3"}
+  tradeoff-studio  never deployed, no services
+  ```
+
+  `interruption` and `recovery` `null` on all. Every container running,
+  as `ship status` says.
+
+#### R2: the decided `tradeoff-studio`, unedited, on host A — PASS
+
+- Repository at `b3527c2`, `git status --porcelain` empty before and after
+  (the only change under `.git` is the directory's mtime from the agent's
+  own `git status`; `.git/index` unchanged). Nothing written into it.
+- 17:49:45Z `ship secrets set --project tradeoff-studio --stdin --to core DB_PASSWORD`
+  and `DB_ROOT_PASSWORD`, each exit 0, fresh values replacing run 1's.
+- 17:49:51Z `ship push . --project tradeoff-studio --to core --dry-run`:
+  excluded by default `.env (env_file)`, `.git (git_metadata)`,
+  `.npmrc (credential_store)`, `node_modules (build_directory)`. With
+  `--include .npmrc --include .git`: `Included by name: .git .npmrc`;
+  excluded `.env`, `node_modules`; 1043 files, 8 413 957 bytes; `-o json`
+  `included` `[".git",".npmrc"]`. Exit 0 each.
+- 17:49:58Z `ship stop ts-standin --to core`: exit 0, `stop` succeeded,
+  both services `stopped` (it held port 7450).
+- Push 1, 17:50:07Z, `ship push . --project tradeoff-studio --to core --include .npmrc --include .git --wait -o json`:
+  exit 3, stderr `Included by name: .git, .npmrc`. `compose config` passed
+  (G-2's failure point in run 1); result `confirmation_required` in
+  `validating`, two items (`services.db.cap_add`, `services.studio.ports[0]`
+  0.0.0.0:7450), `deployment_id` null.
+- Push 2, the same with `--confirm`, 17:50:15–17:50:55Z (40.0 s): exit 0,
+  `succeeded`. Events: `interpolation gets the project's and the
+  environment's secrets DB_PASSWORD, DB_ROOT_PASSWORD`; build lines
+  `[context git] … transferring git: 5.00MB` and
+  `COPY package.json pnpm-lock.yaml .npmrc .node-version ./`; `db` started,
+  `Healthy`, then `studio` started; `db is healthy`, `studio is healthy`,
+  endpoint `0.0.0.0:7450 (studio)`.
+- 17:51:01Z `GET /healthz` → `{"status":"ok","version":"b3527c2","db":"ok"}`:
+  the version is the repository's HEAD, read from `.git` in the build
+  (run 1's stand-in answered `"dev"`). `GET /` 200.
+- 17:51:14Z `ship remove ts-standin --confirm --to core`: exit 0, `remove`
+  succeeded; its containers and network are gone, its named volume
+  `…_studio-db` kept, as `remove` documents.
+
+#### R3: `ship restart tradeoff-studio` — PASS
+
+- 17:51:25–17:51:33Z `ship restart tradeoff-studio --to core -o json`:
+  exit 0, `restart` succeeded. Operation events: `restarting db, studio
+  in dependency order on the release serving now`; `studio` stopping,
+  stopped 17:51:25.999; `db` stopping, stopped 17:51:27.494; `db`
+  started 17:51:27.749, `Waiting`, `Healthy` 17:51:33.252; `studio`
+  starting 17:51:33.255, started 17:51:33.406.
+- Docker's own events on host A agree: `db start` 17:51:27.748,
+  `db health_status: healthy` 17:51:32.824, `studio start` 17:51:33.403.
+  Container ids unchanged; `State.StartedAt` db 17:51:27.63Z, studio
+  17:51:33.26Z.
+- The command returned when `studio` had started (health `starting`);
+  17:51:34Z `GET /healthz` → `"status":"ok"`, `"db":"ok"`; 17:51:39Z
+  `ship status`: both `healthy`, restarts 0. Run 1's G-3 reproduction
+  (both started at once, app 500) did not recur.
+
+#### R4: a push with no change — PASS (with finding G-4 from a probe)
+
+- Container ids and `State.StartedAt` read on host A before and after
+  each push.
+- `tradeoff-studio`, 17:52:07–17:52:09Z, the same push as R2 push 2:
+  exit 0, `succeeded`, new release `rel_…hkz5p`; `revision … unchanged`;
+  build from cache; `db is unchanged; its containers, from release
+  rel_…qn0x, are kept`, the same for `studio`; Compose `Running` for
+  both. `db` `504501a5…` started 17:51:27.631883144Z and `studio`
+  `86cdd5ce…` started 17:51:33.262935917Z, identical before and after.
+  `/healthz` ok.
+- `gate-postgres`, 17:53:02–17:53:03Z, `ship push <gate dir> --project gate-postgres --to core --wait -o json`
+  (accepted by its `compose.confirm accept`): exit 0, `succeeded`,
+  `postgres is unchanged; its containers, from release rel_…agg7q, are
+  kept`. Container `c7ad79bb…`, started 2026-11-28T22:29:30.050708039Z,
+  identical before and after. Check query before and after:
+  `1000|be085558892206685ba98ee641233a55`. This was the first push of
+  that project since the upgrade (its serving release was made by
+  v0.0.3), and it was kept.
+- P1 again: `tradeoff-studio` 2.00 s wall, `gate-postgres` 0.89 s
+  (threshold 30 s).
+- **Probe (not in the plan), throwaway Compose project `gate-keep` on
+  host A,** one service with both `build: .` and `image: gate-keep:dev`,
+  as `tradeoff-studio`'s `studio` has, busybox httpd on 127.0.0.1:18081.
+  v1 pushed 17:53:19Z (exit 0), `GET` → `v1`. One file changed to `v2`,
+  pushed 17:53:26Z: exit 0, `recording a new revision`, `web: built image
+  sha256:73328d73…`, then `web is unchanged; its containers, from release
+  rel_…f2c, are kept`. Compose then `Recreate`d the container (the image
+  changed): new id `7b1821d1…`, `GET` → `v2`, but its
+  `dev.ship.release` label is v1's release `rel_…f2c` while it runs the
+  release `rel_…m05c` image. The serving content was right; Ship's
+  record and log were not (G-4). Removed 17:53:53Z with `ship remove
+  --confirm`, exit 0; its image `gate-keep:dev` stays, as `remove`
+  keeps images.
+- Related, observed: the image id in `studio: built image …` was
+  `sha256:de4548fe…` at R2 push 2 and `sha256:8c355f65…` at the R4 push,
+  for the same content (the running container's manifest `c2a0f2aa…` is
+  the amd64 manifest under the current `tradeoff-studio:dev`).
+  `de4548fe…` no longer resolves with `docker image inspect`. The host
+  uses the containerd image store; that a cached rebuild yields a new
+  index digest is inferred, not shown (A-5).
+
+#### R5: GPU confirm text — PASS
+
+- `compose.confirm` for `ollama` on `compute`: `ask` (host and project).
+- 17:54:18Z `ship push <gate dir> --project ollama --to compute --wait -o json`
+  without `--confirm`: exit 3, `confirmation_required` in `validating`,
+  `deployment_id` and `release_id` null, `services` []. Three items; the
+  device item reads `reserves host devices through a container runtime
+  (capabilities gpu, driver nvidia, count all)`. The same in text output
+  (exit 3). `count -1` appears in neither.
+- Ollama container `82cbc84c…`, started 2026-11-28T22:29:16.546Z, identical
+  before and after; `ship deployments ollama -o json` byte-identical before
+  and after; `/api/version` 0.33.3.
+
+#### R6: a one-off command — PASS
+
+- 17:54:35Z `ship exec noted --to core -- node scripts/migrate.mjs`:
+  exit 0; stdout `Notebooks and notes database is ready.`; stderr
+  `ship exec: running \`node scripts/migrate.mjs\` in web (container …-web-1)`.
+  The script is idempotent (`IF NOT EXISTS` throughout).
+- The same with `-o json`: exit 0, two event lines and one result line,
+  `status` `succeeded`, `exit_code` 0, `project`, `environment`,
+  `service` `web`.
+- A failing command, `-- node -e 'console.error(…); process.exit(7)'`:
+  exit 7; its stderr line printed; `ship exec: failed (command_failed in
+  deploying): the command exited 7` and the operation id. With `-o json`:
+  exit 7, result `failed`, `command_failed`, `exit_code` 7.
+- `-- /no/such/cmd`: exit 127, the OCI error printed, `command_failed`.
+  `noted/nosuch`: exit 1, `not_found`, nothing run.
+- `noted`'s container id and start time unchanged; `ship deployments
+  noted` unchanged (exec is not a deployment); `/api/health` ok.
+
+#### R7: `--to` on every client command — PASS
+
+- 17:54:50Z, for `core` and for `compute`, each with `--to` and `-o json`:
+  `host`, `projects`, `status`, `deployments`, `logs --tail 3`,
+  `settings get publish.address`, `settings get compose.confirm --project`,
+  `settings get recovery.restart`, `vars list --project`,
+  `secrets list --project`. All exit 0; each answered from the named
+  host (`core`: 8 CPUs and host A's projects; `compute`: 16 CPUs and
+  `ollama` only). `ship host --to nowhere`: exit 2,
+  `no target named \`nowhere\``.
+- `ship open --to core --no-browser` and `--to compute`: each printed a
+  127.0.0.1 URL and `forwarding to the daemon on … over ssh`;
+  `GET /api/v1/host` through it 200; stopped with SIGINT after 8 s,
+  exit 0.
+- Used with `--to` elsewhere in this run: `push`, `stop`, `restart`,
+  `remove`, `exec`, `secrets set`. Not run with `--to` in this run:
+  `start`, `redeploy`, `vars set|unset`, `secrets unset`, `settings set`.
+- The current target stayed `compute` and the client config file's md5
+  was identical at the start and the end of the run.
+
+#### R8: scenario 10 again — PASS
+
+- 17:55:28–17:55:30Z the same inventory as R1. Every container, network
+  and volume without Ship's labels is identical, field for field, to
+  R1's: host A `bridge`, `host`, `none`; host B those three and
+  `ship-gate-sentinel` (container and volume). Sentinel `/data/seed`
+  sha256 `484211ae…838c24`, unchanged.
+- Ship's own objects that changed on host A: `ts-standin`'s containers
+  and network removed (its volume kept); `tradeoff-studio`'s two
+  containers, network and volume `…_studio-db` created. `noted`,
+  `gate-postgres` and Ollama containers identical apart from the health
+  log. Images: `gate-keep:dev` added; the tag `tradeoff-studio:dev` moved
+  from `97a5829c…` (built by Ship for the stand-in in run 1; the host had
+  no such image before run 1) to `8c355f65…`. Listeners unchanged.
+
+#### R9: scenario 11 again — PASS
+
+- Compared by key paths and value types with run 1's comparator (arrays
+  merged, `null` allowed where the fixture has a value). All match:
+  `host.json` (4: both targets, R1 and R7); `projects.json` (3);
+  `status.json` (11: noted, gate-postgres, ts-standin before and after
+  its removal, ollama, tradeoff-studio after R2 and after R3, gate-keep,
+  R7 on both targets); `status-never-deployed.json` (tradeoff-studio at
+  R1); `deployments.json` (4); `logs.jsonl` (2);
+  `push-wait-succeeded.jsonl` (5); `push-wait-failed.jsonl` (2: R2 push 1,
+  R5); `exec-succeeded.jsonl` and `exec-failed.jsonl` (R6), the new
+  feat-0002 fixtures. Controls: `status.json` against `projects` output,
+  `exec-succeeded.jsonl` against a push stream, and `status.json` against
+  a never-deployed status each reported as different.
+- Every `--wait -o json` and `exec -o json` stream (9) ends with exactly
+  one `"type":"result"` line. Every timestamp is ISO 8601 UTC with
+  milliseconds.
+- Not produced: `status-interrupted.json` and `status-recovery-failed.json`
+  (no daemon kill, no reboot in this run).
+- **Secrets:** this run's two values (and run 1's four) were searched
+  (`grep -rlF`) in 139 captured files: every stream and `-o json`
+  output, text outputs, the dry runs, the daemon journals of both hosts
+  since the daemons started (17:21Z), `docker history --no-trunc` and
+  `docker image inspect` of all 17 Ship-labelled images on host A (the
+  two built in this run included), and over the daemon socket: every
+  operation of this run (23 ids) with its events and deployment, and
+  `status`, `deployments`, `secrets`, `vars`, `logs` of five projects on
+  host A and of `ollama` on host B. Found in none. Positive control: both
+  values are found in the R8 `docker inspect` of host A's containers
+  (the `tradeoff-studio` services that received them), as
+  `ship secrets set --help` documents. Files under `/var/lib/ship` were
+  not read (root only).
+
+### Run 2 findings
+
+| Id | Finding | Proposed severity | Offending slice | Filed as |
+|---|---|---|---|---|
+| G-4 | A built service that also names its own `image:` is judged unchanged even when its source changed. Only services without `image:` get a content tag (`crates/ship-daemon/src/compose_import.rs:594`–`598`); `comparable` drops `build` (`crates/ship-daemon/src/deploy.rs:892`–`902`), so its `compose config` entry is the same in every release and `unchanged` keeps it (`deploy.rs:878`). Expected (fix-0013 goal): a service whose image content changed is recreated and carries the new release. Actual (probe `gate-keep`, R4): `web is unchanged; its containers, from release rel_…f2c, are kept`; Compose recreated it anyway because the image changed; the new container serves the new content and carries the old release's label, and the release records it as kept. This is the decided workload's shape (`studio`: `build` plus `image: tradeoff-studio:dev`), so each code change to it would be logged and recorded this way. The Compose-named tag is also moved by every build, so the previous release's files name new content; what a failed deployment's undo would bring back for such a service was not tested | P2 | fix-0013 | the Human |
+| A-5 | The id in `<service>: built image …` differs between pushes for the same content (`de4548fe…` at R2, `8c355f65…` at R4), and the first no longer resolves. Cause inferred: containerd image store, a cached rebuild yields a new index digest | advisory | fix-0013 / ws-1.8 | — |
+
+### Run 2 status
+
+| # | Check | Verdict |
+|---|---|---|
+| R1 | Versions and inventory | PASS |
+| R2 | `tradeoff-studio` unedited, pushed and serving | PASS (`ts-standin` stopped first, then removed) |
+| R3 | `ship restart` in dependency order | PASS |
+| R4 | No-change push keeps containers; P1 | PASS for both projects (2.00 s, 0.89 s); probe found G-4 |
+| R5 | GPU confirm text `count all` | PASS |
+| R6 | One-off command | PASS |
+| R7 | `--to` on every client command | PASS (read commands on both targets; `start`, `redeploy`, `vars set/unset`, `secrets unset`, `settings set` not run with `--to`) |
+| R8 | Objects Ship did not create unchanged | PASS |
+| R9 | JSON matches fixtures; no test secret in output | PASS; `status-interrupted.json`, `status-recovery-failed.json` not produced |
+
+Not flipped. The verdict is the Human's, and G-4 needs a decision.
+
+Left on the hosts: on A, `tradeoff-studio` running (`0.0.0.0:7450`,
+`db` and `studio` healthy, the two secrets of this run set, its volume
+`…_studio-db`); `noted`, `gate-postgres` running as before;
+`ts-standin` removed (volume, release files, images kept); `gate-keep`
+removed (records, release files and image `gate-keep:dev` kept). On B,
+`ollama` running, not redeployed. Daemons (`NRestarts=0`, PIDs
+unchanged), units and Docker untouched.

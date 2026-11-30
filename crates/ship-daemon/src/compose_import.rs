@@ -18,8 +18,9 @@
 //!   is recorded, so nothing is built or started.
 //! - [`steps`]: one service row per Compose service; a release directory
 //!   with Ship's override (`labels.yaml`: the four labels, `read_only` for
-//!   binds inside the snapshot, a per-release image tag for a built
-//!   service the file names no image for) and `files.json` (the snapshot's
+//!   binds inside the snapshot, a per-release image tag to build into for a
+//!   built service the file names no image for, and after the build every
+//!   built service's content tag, fix-0016) and `files.json` (the snapshot's
 //!   Compose file, then the override); `building` the services that build;
 //!   `preparing` (built images read, the declared host ports probed, the
 //!   services' config values and secrets written to env files named by a
@@ -388,12 +389,19 @@ fn diff(project: &ComposeProject, config: &ComposeConfig, binds: &[SnapshotBind]
             "services.{name}.labels: + dev.ship.project, dev.ship.environment, dev.ship.service, \
              dev.ship.release"
         ));
-        if builds(s) && s.get("image").and_then(Value::as_str).is_none() {
-            out.push(format!(
-                "services.{name}.image: + {}-{name}:<release id> (the file names no image to \
-                 build into)",
-                project.name()
-            ));
+        if builds(s) {
+            match s.get("image").and_then(Value::as_str) {
+                None => out.push(format!(
+                    "services.{name}.image: + {}-{name}:<content> (the file names no image to \
+                     build into)",
+                    project.name()
+                )),
+                Some(declared) => out.push(format!(
+                    "services.{name}.image: {declared} → {}-{name}:<content> (built as \
+                     {declared}, run by its content so each release names the image it ran)",
+                    project.name()
+                )),
+            }
         }
     }
     for b in binds {
@@ -591,6 +599,9 @@ pub(crate) async fn steps(
         .filter(|s| builds(&model["services"][s.as_str()]))
         .cloned()
         .collect();
+    // A built service that names no image is built under Ship's tag; one
+    // that names its own is built under that name, as the file says. After
+    // the build every built service runs under its content tag (fix-0016).
     let mut tags: BTreeMap<String, String> = building
         .iter()
         .filter(|s| model["services"][s.as_str()]["image"].as_str().is_none())
@@ -671,14 +682,15 @@ pub(crate) async fn steps(
                 )
             })?;
             ctx.log(&format!("{name}: built image {}", info.id)).await?;
-            // An image Ship names is named by its content from here on, so
-            // an unchanged service's files name the same image (fix-0013),
-            // the one its running containers use (f-065).
-            if tags.contains_key(name) {
-                let tag;
-                (tag, info.id) = tag_by_content(d, env.id, name, &info).await?;
-                tags.insert(name.clone(), tag);
-            }
+            // Every image Ship builds runs under its content tag from here
+            // on, so an unchanged service's files name the same image
+            // (fix-0013), the one its running containers use (f-065), and a
+            // changed one's name another. The name the file gives moves with
+            // every build; the content tag never does, so an earlier
+            // release's files still name the image it ran (fix-0016).
+            let tag;
+            (tag, info.id) = tag_by_content(d, env.id, name, &info).await?;
+            tags.insert(name.clone(), tag);
             images.push(info.id);
         } else if let Some(reference) = declared {
             images.push(reference.to_owned());
@@ -990,10 +1002,14 @@ mod tests {
             lines.iter().any(|l| l.starts_with("services.web.image: +")),
             "{lines:?}"
         );
-        assert!(
-            !lines.iter().any(|l| l.starts_with("services.api.image")),
-            "{lines:?}"
+        // A built service that names its own image runs by its content
+        // too, and the diff says so (fix-0016).
+        let api = format!(
+            "services.api.image: me/api:1 → {}-api:<content> (built as me/api:1, run by its \
+             content so each release names the image it ran)",
+            project.name()
         );
+        assert!(lines.contains(&api), "{lines:?}");
         assert!(
             lines
                 .iter()

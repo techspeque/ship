@@ -40,12 +40,15 @@ const HEX: &str = "4f9a1c0d2e3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a
 /// The fake `docker`. Invocations go to `$FAKE_DIR/log`, one line of
 /// `[arg]`s each. It answers:
 /// - `compose … config`: `$FAKE_DIR/config`, `@SNAP@` read as the
-///   directory of the first `--file` (the snapshot); first copying the last
+///   directory of the first `--file` (the snapshot) and `@IMAGE@` as the
+///   first `image` the second `--file` (Ship's override) sets, as Compose
+///   merges it, else the text of `$FAKE_DIR/declared`; first copying the last
 ///   `--env-file`, if any, to `$FAKE_DIR/env_seen` and its `ls -l` mode
 ///   to `$FAKE_DIR/env_mode`; or, when `$FAKE_DIR/config_fail` exists,
 ///   that file on stderr and exit 1;
 /// - `compose … build`: two lines, exiting with `$FAKE_DIR/build_exit`;
-/// - `image inspect`: an image with an id;
+/// - `image inspect`: an image with an id, its content (`RootFS`) the
+///   text of `$FAKE_DIR/layer`, standing for what the last build made;
 /// - `compose … up`: fails with Docker's port-allocation error once when
 ///   `$FAKE_DIR/up_fail` exists; else records its two `--file`s in
 ///   `$FAKE_DIR/up_files`;
@@ -111,7 +114,8 @@ case "$first" in
     exit 0;;
   network) exit 0;;
   image)
-    echo "[{\"Id\":\"sha256:${HEX}0\",\"Config\":{\"ExposedPorts\":null,\"Volumes\":null}}]"
+    layer=$(cat "$d/layer" 2>/dev/null)
+    echo "[{\"Id\":\"sha256:${HEX}0\",\"Config\":{\"ExposedPorts\":null,\"Volumes\":null},\"RootFS\":{\"Layers\":[\"$layer\"]}}]"
     exit 0;;
   container)
     l=$(sed -n 2p "$d/up_files")
@@ -156,7 +160,12 @@ case "$cmd" in
       ls -l "$ef" | cut -c1-10 > "$d/env_mode"
     fi
     if [ -f "$d/config_fail" ]; then cat "$d/config_fail" >&2; exit 1; fi
-    sed "s#@SNAP@#$(dirname "$f1")#g" "$d/config"; exit 0;;
+    img=""
+    if [ -n "$f2" ]; then
+      img=$(grep -o '"image": "[^"]*"' "$f2" | head -1 | sed 's/.*: "\(.*\)"/\1/')
+    fi
+    if [ -z "$img" ]; then img=$(cat "$d/declared" 2>/dev/null); fi
+    sed -e "s#@SNAP@#$(dirname "$f1")#g" -e "s#@IMAGE@#$img#g" "$d/config"; exit 0;;
   build)
     echo "#1 building"
     echo "#2 DONE 0.1s" >&2
@@ -1063,6 +1072,110 @@ async fn an_unchanged_service_keeps_its_containers_and_a_changed_one_does_not() 
     assert_eq!(fifth.phase, OperationPhase::Succeeded, "{fifth:?}");
     let r5 = release_of(&f, "app", fifth.id).await;
     assert_eq!(container_releases(&f, r5), (r5.to_string(), r3.to_string()));
+}
+
+/// `web`'s `image:` in `release`'s override.
+fn image_in(f: &Fixture, release: ReleaseId) -> String {
+    let over: Value = serde_json::from_str(
+        &fs::read_to_string(release_dir(&f.state, release).join(LABELS_FILE)).unwrap(),
+    )
+    .unwrap();
+    over["services"]["web"]["image"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// G-4 (fix-0016): `web` builds and names its own image. It is kept while
+/// its build makes the same content, and runs under its content tag; a
+/// changed build is not kept and carries the new release; a failed health
+/// check after a change brings back the previous release's files, which
+/// name the previous content.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_built_service_that_names_its_image_is_kept_only_while_its_content_is() {
+    let f = fixture().await;
+    let push = |n: &'static str, key: &'static str| {
+        let f = &f;
+        async move {
+            let files = [
+                (
+                    "compose.yaml",
+                    "services:\n  web:\n    build: .\n    image: app:dev\n  db:\n    image: postgres:16\n",
+                ),
+                ("Dockerfile", "FROM scratch\n"),
+                ("notes.txt", n),
+            ];
+            let rev = upload(f, "app", &files).await;
+            deploy_revision(f, "app", key, rev, true).await
+        }
+    };
+    let mut model = two_services(false);
+    model["services"]["web"]["image"] = json!("@IMAGE@");
+    f.control("config", &model.to_string());
+    f.control("declared", "app:dev");
+    f.control("health", "healthy");
+    f.control("layer", "sha256:one");
+    let first = push("1", "g1").await;
+    assert_eq!(first.phase, OperationPhase::Succeeded, "{first:?}");
+    let r1 = release_of(&f, "app", first.id).await;
+    let env = environment(&f, "app").await;
+    let tag_prefix = format!("ship_{}-web:", env.id);
+    let tag1 = image_in(&f, r1);
+    assert!(tag1.starts_with(&tag_prefix), "{tag1}");
+    // Built under the file's name, then tagged by its content.
+    let calls = f.invocations();
+    assert!(
+        calls
+            .iter()
+            .any(|l| l.contains(&format!("[image][tag][--][sha256:{HEX}0][{tag1}]"))),
+        "{calls:?}"
+    );
+
+    // The same content: kept, under the same tag.
+    let second = push("2", "g2").await;
+    assert_eq!(second.phase, OperationPhase::Succeeded, "{second:?}");
+    let r2 = release_of(&f, "app", second.id).await;
+    assert_eq!(image_in(&f, r2), tag1);
+    let said = messages(f.store(), second.id).await;
+    let kept = format!("web is unchanged; its containers, from release {r1}, are kept");
+    assert!(said.contains(&kept), "{said:?}");
+    assert_eq!(container_releases(&f, r2), (r1.to_string(), r1.to_string()));
+
+    // Changed content: not kept; the new release, its own tag.
+    f.control("layer", "sha256:two");
+    let third = push("3", "g3").await;
+    assert_eq!(third.phase, OperationPhase::Succeeded, "{third:?}");
+    let r3 = release_of(&f, "app", third.id).await;
+    let tag3 = image_in(&f, r3);
+    assert!(tag3.starts_with(&tag_prefix) && tag3 != tag1, "{tag3}");
+    let said = messages(f.store(), third.id).await;
+    assert!(
+        !said.iter().any(|m| m.starts_with("web is unchanged")),
+        "{said:?}"
+    );
+    assert_eq!(container_releases(&f, r3), (r3.to_string(), r1.to_string()));
+    assert_eq!(
+        Carried::read(&f.state, r3),
+        Carried::with_kept(r3, [("db".to_owned(), r1)].into())
+    );
+
+    // Changed again and unhealthy: release r3 comes back from its own
+    // files, which name r3's image, not the new one.
+    f.control("layer", "sha256:three");
+    f.control("health", "unhealthy");
+    let fourth = push("4", "g4").await;
+    assert_failed(&fourth, "health_check_failed", OperationPhase::Verifying);
+    let r4 = release_of(&f, "app", fourth.id).await;
+    assert_ne!(image_in(&f, r4), tag3);
+    let said = messages(f.store(), fourth.id).await;
+    assert!(
+        said.contains(&format!("release {r3} is running again")),
+        "{said:?}"
+    );
+    let up_files = fs::read_to_string(f.fake.join("up_files")).unwrap();
+    let labels = release_dir(&f.state, r3).join(LABELS_FILE);
+    assert_eq!(up_files.lines().nth(1), Some(labels.to_str().unwrap()));
+    assert_eq!(image_in(&f, r3), tag3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
