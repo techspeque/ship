@@ -14,7 +14,3 @@ slices:
       review_cycles: 1
       notes: 'Decided by the Human on 2026-11-30. The brief is written and committed (.metis/briefs/<this slice>.md): follow it.'
       created: "2026-11-30"
-      waiting:
-        reason: f-071 needs a YAML parse of the 3 workflows, but actionlint is not installed and ruby/python3 runs need approval this session lacks; approve one, install actionlint, or accept the careful read
-        since: "2026-11-30T21:52:55Z"
-        human: true
