@@ -47,9 +47,9 @@ Only what CI builds and tests is claimed:
 
 | Platform     | Role             | CI                                                                                                                                                                  |
 |--------------|------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| linux amd64  | daemon and client | build, lint, unit tests; real Docker Engine, real sshd and real systemd tests; static release build run with no libraries and no network; `install.sh` self-test |
-| linux arm64  | daemon and client | static release build run with no libraries and no network                                                                                                           |
-| macOS arm64  | client           | release build, `ship --version`; `install.sh` self-test                                                                                                             |
+| linux amd64  | daemon and client | on every push: build, lint, unit tests, dependency audit, `install.sh` self-test; real sshd, real systemd and real Docker Engine tests. On every release candidate: the tests on the musl target, the unpacker fuzz run, the static release build run with no libraries and no network |
+| linux arm64  | daemon and client | on every release candidate: static release build run with no libraries and no network                                                                               |
+| macOS arm64  | client           | on every release candidate: release build, `ship --version`; `install.sh` self-test                                                                                 |
 | macOS amd64  | client           | release build only (cross-compiled; not run in CI)                                                                                                                  |
 
 `ship daemon` and `ship service` run on Linux only. Further platforms are
@@ -90,10 +90,12 @@ less install.sh
 sh install.sh                       # or: sh install.sh --version v0.0.1 --prefix ~/bin
 ```
 
-It installs to `/usr/local/bin` when that is writable, otherwise
-`~/.local/bin`. With an explicit `--prefix` that is not writable, only the
-final copy uses `sudo`. A copy under your home directory is fine for the
-client; the daemon needs a system path, so on a Linux host that runs it,
+It is the installer Gaia uses too. It installs to `~/.local/bin`
+(`/usr/local/bin` when run as root). With an explicit `--prefix` that is
+not writable, only the final copy uses `sudo`. Without `--version` it
+installs the latest release; a release candidate (`v0.1.0-rc.1`, a GitHub
+pre-release) is never the latest, and is installed by naming it with
+`--version`. A copy under your home directory is fine for the client; the daemon needs a system path, so on a Linux host that runs it,
 install.sh prints the `sudo install … /usr/local/bin/ship` and
 `sudo /usr/local/bin/ship service install` commands, and
 `ship service install` refuses a binary the `ship` user cannot run. See

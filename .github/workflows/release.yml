@@ -1,10 +1,17 @@
 name: release
 
-# A `v*` tag builds the four release archives (linux amd64/arm64 static
-# musl binaries, macOS amd64/arm64), checks the Linux binaries, writes the
-# SBOM and SHA256SUMS, signs every file with Sigstore cosign (keyless, this
+# A tag builds the four release archives (linux amd64/arm64 static musl
+# binaries, macOS amd64/arm64), checks the Linux binaries, writes the SBOM
+# and SHA256SUMS, signs every file with Sigstore cosign (keyless, this
 # workflow's GitHub OIDC identity), verifies the result with
-# scripts/install.sh, and publishes a GitHub release (ADR-0012 rule 2).
+# scripts/install.sh, and publishes (ADR-0012 rule 2):
+#   vX.Y.Z-rc.N  a release candidate, published as a pre-release. The phase
+#                gate runs on it.
+#   vX.Y.Z       a release, allowed only on a commit a candidate of that
+#                version was cut from (scripts/release-guard.sh).
+# It also runs what ci.yml leaves to the release: the workspace tests on the
+# musl target, the unpacker fuzz run, and the installer's self-test on
+# macOS.
 #
 # workflow_dispatch is a dry run: everything up to signing, nothing
 # published.
@@ -28,12 +35,15 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      kind: ${{ steps.tag.outputs.kind }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # On a tag, the tag must be `v` + the workspace version. A dry run uses
-      # that tag name without creating it.
+      # On a tag, the tag must be `v` + the workspace version, or that with
+      # `-rc.N` for a candidate, and a release needs a candidate on the same
+      # commit. `version` is what the binaries report: the tag without its
+      # `v`. A dry run uses the workspace version's tag without creating it.
       - id: tag
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -47,26 +57,29 @@ jobs:
           [ -n "$version" ] || { echo "no [workspace.package] version in Cargo.toml"; exit 1; }
           if [ "$REF_TYPE" = tag ]; then
             tag=$REF_NAME
-            if [ "$tag" != "v$version" ]; then
+            kind=$(sh scripts/release-guard.sh "$tag")
+            if [ "${tag%%-*}" != "v$version" ]; then
               echo "tag $tag does not match workspace version v$version"
               exit 1
             fi
           else
             tag="v$version"
+            kind=dry-run
           fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
-          echo "version=$version" >>"$GITHUB_OUTPUT"
-          echo "release $tag (version $version)"
+          echo "version=${tag#v}" >>"$GITHUB_OUTPUT"
+          echo "kind=$kind" >>"$GITHUB_OUTPUT"
+          echo "$kind $tag (workspace version $version)"
 
   ui:
     name: build the UI
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: web/.nvmrc
       - name: Build web/dist
@@ -74,7 +87,7 @@ jobs:
           cd web
           npm ci --no-audit --no-fund
           npm run build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-dist
           path: web/dist
@@ -101,10 +114,10 @@ jobs:
       SHIP_REQUIRE_UI: "1"
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: web-dist
           path: web/dist
@@ -124,6 +137,9 @@ jobs:
       - name: Build
         run: |
           export SHIP_COMMIT="${GITHUB_SHA:0:12}"
+          # What `ship --version` and the daemon report: the tag's version,
+          # which for a candidate is the workspace version with `-rc.N`.
+          export SHIP_RELEASE_VERSION="$VERSION"
           cargo build --release --locked -p ship --target "$TARGET"
           echo "BIN=$PWD/target/$TARGET/release/ship" >>"$GITHUB_ENV"
       - name: Version line
@@ -161,11 +177,78 @@ jobs:
           chmod 0755 "pkg/$name/ship"
           tar -czf "dist/$name.tar.gz" -C pkg "$name"
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: archive-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*.tar.gz
           if-no-files-found: error
+
+  # The workspace tests against the static musl target the release ships.
+  # gnu and musl differ in libc constants: musl's O_ACCMODE includes O_PATH,
+  # which once broke the daemon in the musl build only (fix-0004). musl-gcc
+  # compiles the bundled SQLite, as in the build job.
+  musl:
+    name: cargo test (linux amd64 musl)
+    needs: [ui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      CC_x86_64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Install pinned toolchain and target
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+          rustup show active-toolchain
+      - name: Install musl tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Workspace tests (musl)
+        run: cargo test --workspace --locked --target "$TARGET"
+
+  # The snapshot unpacker under libFuzzer for a fixed budget (ADR-0005
+  # rule 5). The target (crates/ship-source/fuzz, its own workspace) runs
+  # the shared harness `ship_source::fuzzing::check_unpack`, which panics
+  # if a byte lands outside the staging directory or a failure leaves it
+  # behind. cargo-fuzz needs nightly; the pinned toolchain builds the rest.
+  fuzz:
+    name: unpacker fuzz, 5 minutes (linux amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+      - name: Fuzz the unpacker
+        run: |
+          cd crates/ship-source
+          cargo +nightly fuzz run unpack -- -max_total_time=300 -rss_limit_mb=2048
+
+  # scripts/install.sh against a fake release and a stub cosign, on macOS
+  # (ci.yml runs it on Linux).
+  macos:
+    name: install.sh self-test (macos arm64)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Self-test
+        run: sh scripts/install-selftest.sh
 
   sbom-and-sums:
     name: SBOM and checksums
@@ -175,10 +258,10 @@ jobs:
     env:
       TAG: ${{ needs.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: archive-*
           path: dist
@@ -199,7 +282,7 @@ jobs:
           sha256sum ship-"$TAG"-*.tar.gz "ship-$TAG.spdx.json" >SHA256SUMS
           cat SHA256SUMS
           cp ../scripts/install.sh .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-unsigned
           path: dist
@@ -210,7 +293,7 @@ jobs:
     # Only a tag push publishes. workflow_dispatch is always a dry run, even
     # when dispatched on a tag.
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [version, sbom-and-sums]
+    needs: [version, sbom-and-sums, musl, fuzz, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -218,6 +301,7 @@ jobs:
       id-token: write # keyless signing identity
     env:
       TAG: ${{ needs.version.outputs.tag }}
+      KIND: ${{ needs.version.outputs.kind }}
     steps:
       # Second line of defence for the job condition: refuse to sign or
       # publish anything that is not a tag push.
@@ -230,14 +314,14 @@ jobs:
             echo "refusing to sign or publish: event $EVENT on $REF_TYPE (only a tag push publishes)"
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-unsigned
           path: dist
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@v4.1.4
       - name: Sign
         run: |
           cd dist
@@ -280,20 +364,36 @@ jobs:
               less install.sh
               sh install.sh --version $TAG
           EOF
-          # Not --prerelease: GitHub leaves prereleases out of
-          # releases/latest, which README.md and install.sh's default rely on.
+          # A candidate is a pre-release, which GitHub leaves out of
+          # releases/latest; a release becomes the latest, which README.md
+          # and install.sh's default rely on.
+          if [ "$KIND" = candidate ]; then
+            flags="--prerelease --latest=false"
+          else
+            flags="--latest"
+          fi
+          # shellcheck disable=SC2086
           gh release create "$TAG" dist/* \
-            --repo "$REPO" --verify-tag --latest \
+            --repo "$REPO" --verify-tag $flags \
             --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
-      # The default install path documented in README.md, against the
-      # release just published: install.sh from releases/latest, no
-      # --version, so it must resolve this tag through the redirect.
+      # The documented install, against the release just published:
+      # install.sh from the tag's own files, naming the tag. For a release,
+      # also the default path: install.sh from releases/latest with no
+      # --version, which must resolve this tag through the redirect.
       - name: Verify the documented install path
         env:
           REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          mkdir "$RUNNER_TEMP/latest"
-          cd "$RUNNER_TEMP/latest"
-          curl -fsSLO "https://github.com/$REPO/releases/latest/download/install.sh"
-          sh install.sh --prefix "$RUNNER_TEMP/latest/bin"
-          "$RUNNER_TEMP/latest/bin/ship" --version | grep -F "ship ${TAG#v} ("
+          mkdir "$RUNNER_TEMP/tagged"
+          cd "$RUNNER_TEMP/tagged"
+          curl -fsSLO "https://github.com/$REPO/releases/download/$TAG/install.sh"
+          sh install.sh --version "$TAG" --prefix "$RUNNER_TEMP/tagged/bin"
+          "$RUNNER_TEMP/tagged/bin/ship" --version | grep -F "ship $VERSION ("
+          if [ "$KIND" = release ]; then
+            mkdir "$RUNNER_TEMP/latest"
+            cd "$RUNNER_TEMP/latest"
+            curl -fsSLO "https://github.com/$REPO/releases/latest/download/install.sh"
+            sh install.sh --prefix "$RUNNER_TEMP/latest/bin"
+            "$RUNNER_TEMP/latest/bin/ship" --version | grep -F "ship $VERSION ("
+          fi

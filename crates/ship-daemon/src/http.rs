@@ -92,7 +92,7 @@ const KEEPALIVE_POLLS: u32 = 15;
 pub const HEALTHZ_PATH: &str = "/healthz";
 
 /// The daemon's Ship version, sent on every `/api/` response.
-const SHIP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const SHIP_VERSION: &str = crate::host::VERSION;
 
 /// Host names a request may address. Any port is accepted, because
 /// `ship open` reaches the daemon through an ssh-forwarded local port.

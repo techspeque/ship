@@ -28,7 +28,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = ship_daemon::host::VERSION;
 const COMMIT: &str = env!("SHIP_COMMIT");
 
 /// `ship <version> (commit <commit>, <os>-<arch>)`, platform as compiled.

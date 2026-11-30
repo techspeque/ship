@@ -341,7 +341,7 @@ fn render_host(info: &HostInfo, output: Output, client: &str) -> String {
 }
 
 /// This client's Ship version.
-const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const CLIENT_VERSION: &str = ship_daemon::host::VERSION;
 
 /// Bytes as GiB with one decimal; `unknown` when absent.
 fn gib(bytes: Option<u64>) -> String {

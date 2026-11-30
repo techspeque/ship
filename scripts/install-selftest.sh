@@ -5,7 +5,10 @@
 # accepts a bundle only when it holds the SHA-256 of the signed file and the
 # identity is the one install.sh must pin for the tag. Then checks that a
 # good release installs and that every tampered or incomplete one is refused
-# with exit 1 and leaves the prefix without a ship binary.
+# with exit 1 and leaves the prefix without a binary.
+#
+# Ship and Gaia carry this same script; the application is read from
+# install.sh's APP line.
 #
 # Usage: sh scripts/install-selftest.sh
 
@@ -13,8 +16,10 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 installer="$here/install.sh"
+APP=$(sed -n 's/^APP="\([a-z]*\)"$/\1/p' "$installer")
+[ -n "$APP" ] || { echo "selftest: no APP line in $installer" >&2; exit 1; }
 version="v0.0.0-selftest"
-identity="https://github.com/techspeque/ship/.github/workflows/release.yml@refs/tags/$version"
+identity="https://github.com/techspeque/$APP/.github/workflows/release.yml@refs/tags/$version"
 
 case "$(uname -s)" in
 Linux) os=linux ;;
@@ -26,10 +31,10 @@ x86_64 | amd64) arch=amd64 ;;
 aarch64 | arm64) arch=arm64 ;;
 *) echo "selftest: unsupported arch" >&2; exit 1 ;;
 esac
-name="ship-$version-$os-$arch"
+name="$APP-$version-$os-$arch"
 archive="$name.tar.gz"
 
-work=$(mktemp -d 2>/dev/null || mktemp -d -t ship-selftest)
+work=$(mktemp -d 2>/dev/null || mktemp -d -t "$APP-selftest")
 trap 'rm -rf "$work"' EXIT
 
 sha256() {
@@ -72,7 +77,7 @@ chmod 0755 "$work/stub/cosign"
 
 # A PATH with the tools install.sh needs and no cosign at all.
 mkdir -p "$work/nocosign"
-for tool in sh awk grep cat cp mkdir mktemp rm tar gzip install id uname sha256sum shasum perl dirname chmod; do
+for tool in sh awk grep cat cp mkdir mktemp rm tar gzip install id uname sha256sum shasum perl dirname chmod sed head find launchctl; do
 	path=$(command -v "$tool" 2>/dev/null || true)
 	case "$path" in
 	/*) ln -s "$path" "$work/nocosign/$tool" ;;
@@ -82,14 +87,14 @@ done
 # The good release.
 rel="$work/release"
 mkdir -p "$rel" "$work/build/$name"
-# Answers --version like ship, and `host -o json` with $FAKE_DAEMON_VERSION
-# as the local daemon's version (fails when it is empty), but only when
-# SHIP_CONFIG names no file: install.sh must ask the local daemon, never the
-# current target.
-cat >"$work/build/$name/ship" <<'EOF'
+# Answers --version like the real binary. As ship it also answers
+# `host -o json` with $FAKE_DAEMON_VERSION as the local daemon's version
+# (fails when it is empty), but only when SHIP_CONFIG names no file:
+# install.sh must ask the local daemon, never the current target.
+cat >"$work/build/$name/$APP" <<'EOF'
 #!/bin/sh
 case "$1" in
---version) echo "ship 0.0.0-selftest (commit selftest)" ;;
+--version) echo "@APP@ 0.0.0-selftest (commit selftest)" ;;
 host)
 	if [ -z "${SHIP_CONFIG:-}" ] || [ -e "$SHIP_CONFIG" ]; then
 		echo "selftest ship: host asked without an empty SHIP_CONFIG" >&2
@@ -98,16 +103,18 @@ host)
 	[ -n "${FAKE_DAEMON_VERSION:-}" ] || { echo "selftest ship: no daemon" >&2; exit 1; }
 	printf '{\n  "api_version": "v1",\n  "version": "%s",\n  "os": "linux"\n}\n' "$FAKE_DAEMON_VERSION"
 	;;
-*) echo "ship selftest binary $*" ;;
+*) echo "@APP@ selftest binary $*" ;;
 esac
 EOF
-chmod 0755 "$work/build/$name/ship"
+sed "s/@APP@/$APP/g" "$work/build/$name/$APP" >"$work/build/$name/$APP.tmp"
+mv "$work/build/$name/$APP.tmp" "$work/build/$name/$APP"
+chmod 0755 "$work/build/$name/$APP"
 printf 'MIT\n' >"$work/build/$name/LICENSE"
 tar -czf "$rel/$archive" -C "$work/build" "$name"
-printf 'sbom\n' >"$rel/ship-$version.spdx.json"
-(cd "$rel" && for f in ship-*; do printf '%s  %s\n' "$(sha256 "$f")" "$f"; done) >"$rel/SHA256SUMS"
+printf 'sbom\n' >"$rel/$APP-$version.spdx.json"
+(cd "$rel" && for f in "$APP"-*; do printf '%s  %s\n' "$(sha256 "$f")" "$f"; done) >"$rel/SHA256SUMS"
 sign "$rel/$archive"
-sign "$rel/ship-$version.spdx.json"
+sign "$rel/$APP-$version.spdx.json"
 sign "$rel/SHA256SUMS"
 
 failures=0
@@ -136,8 +143,8 @@ run() {
 		sed 's/^/#   /' "$work/err"
 		return
 	fi
-	if [ "$want" -ne 0 ] && [ -e "$prefix/ship" ]; then
-		fail "$case_name: refused but $prefix/ship exists"
+	if [ "$want" -ne 0 ] && [ -e "$prefix/$APP" ]; then
+		fail "$case_name: refused but $prefix/$APP exists"
 		return
 	fi
 	pass "$case_name"
@@ -149,17 +156,17 @@ stubbed="$work/stub:$PATH"
 
 # 1. A good release installs a working, executable binary.
 run "good release installs" "$stubbed" 0 "" "$rel"
-last="$work/prefix-$((n - 1))/ship"
-if [ -x "$last" ] && "$last" --version | grep -q "ship 0.0.0-selftest"; then
+last="$work/prefix-$((n - 1))/$APP"
+if [ -x "$last" ] && "$last" --version | grep -q "$APP 0.0.0-selftest"; then
 	pass "installed binary is executable and runs"
 else
 	fail "installed binary is executable and runs"
 fi
 
-# The prefix is inside a 0700 mktemp directory, which the ship service user
-# cannot traverse: on Linux the installer must point at a system path and
-# must not suggest service install from the prefix.
-if [ "$os" = linux ]; then
+# Ship: the prefix is inside a 0700 mktemp directory, which the ship service
+# user cannot traverse: on Linux the installer must point at a system path
+# and must not suggest service install from the prefix.
+if [ "$APP" = ship ] && [ "$os" = linux ]; then
 	dir=$(cd "$(dirname "$last")" && pwd -P)
 	if grep -qF "sudo install -m 0755 $dir/ship /usr/local/bin/ship" "$work/out" &&
 		grep -qF "sudo /usr/local/bin/ship service install" "$work/out" &&
@@ -167,6 +174,16 @@ if [ "$os" = linux ]; then
 		pass "per-user prefix points service install at a system path"
 	else
 		fail "per-user prefix points service install at a system path"
+		sed 's/^/#   /' "$work/out"
+	fi
+fi
+
+# Gaia: the installer says how a running user service picks the binary up.
+if [ "$APP" = gaia ]; then
+	if grep -qF "a gaia service that is already running keeps the binary it started with" "$work/out"; then
+		pass "a running service is told how to pick the binary up"
+	else
+		fail "a running service is told how to pick the binary up"
 		sed 's/^/#   /' "$work/out"
 	fi
 fi
@@ -202,7 +219,7 @@ run "archive listed twice refused" "$stubbed" 1 "listed 2 times" "$d"
 
 # 7. Another file's bundle in place of SHA256SUMS's.
 d=$(copy swapped)
-cp "$d/ship-$version.spdx.json.sigstore.json" "$d/SHA256SUMS.sigstore.json"
+cp "$d/$APP-$version.spdx.json.sigstore.json" "$d/SHA256SUMS.sigstore.json"
 run "swapped signature bundle refused" "$stubbed" 1 "signature of SHA256SUMS does not verify" "$d"
 
 # 8. A missing signature bundle.
@@ -227,11 +244,30 @@ else
 	fail "--from without --version is a usage error (exit $got)"
 fi
 
-# 13–16 (Linux). An upgrade over a running daemon (f-018): with a system-path
+# The default prefix, with HOME a fresh directory: ~/.local/bin, never a
+# system path, for a user who is not root.
+if [ "$(id -u)" -ne 0 ]; then
+	home="$work/home"
+	mkdir -p "$home"
+	set +e
+	HOME="$home" PATH="$stubbed" sh "$installer" --from "$rel" --version "$version" >"$work/out" 2>"$work/err"
+	got=$?
+	set -e
+	n=$((n + 1))
+	if [ "$got" -eq 0 ] && [ -x "$home/.local/bin/$APP" ]; then
+		echo "ok $n - default prefix is ~/.local/bin"
+	else
+		failures=$((failures + 1))
+		echo "not ok $n - default prefix is ~/.local/bin (exit $got)"
+		sed 's/^/#   /' "$work/err"
+	fi
+fi
+
+# Ship, 13–16 (Linux). An upgrade over a running daemon (f-018): with a system-path
 # prefix and ship.service active, install.sh names a restart unless the
 # daemon reports the installed version. A stub systemctl answers is-active
 # from $FAKE_ACTIVE.
-if [ "$os" = linux ]; then
+if [ "$APP" = ship ] && [ "$os" = linux ]; then
 	sysroot=$(mktemp -d 2>/dev/null || mktemp -d -t ship-selftest-sys)
 	trap 'rm -rf "$work" "$sysroot"' EXIT
 	chmod 0755 "$sysroot"
