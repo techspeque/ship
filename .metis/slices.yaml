@@ -1,15 +1,2 @@
 version: 1
-slices:
-    - id: phase-1-gate
-      title: 'Phase 1 gate: composed-system validation'
-      type: gate
-      priority: p2
-      risk: high
-      coder: claude-code/opus-5-5
-      reviewer: codex/gpt-6-astra
-      plan: .metis/plans/phase-1-plan.md
-      plan_section: Phase Gate
-      coded: true
-      reviewed: true
-      review_cycles: 0
-      created: ""
+slices: []
