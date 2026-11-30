@@ -146,3 +146,19 @@ were checked by a careful read of the diff (indentation, keys, the
 `paths-ignore` skips the whole workflow.
 
 **Verify:** see `metis verify --post` below.
+
+### Workflow validation, run by the operating session (2026-11-30, for f-071)
+
+The coder session was not permitted to run a YAML parser and `actionlint`
+is not installed, so the operating session ran the parse on this branch
+at `9bf3dd6`:
+
+```
+for f in .github/workflows/*.yml; do ruby -ryaml -e 'd=YAML.load_file(ARGV[0]); ...' $f; done
+ci.yml: ok, on={"pull_request"=>{"branches"=>["main"], "paths-ignore"=>[".metis/**", "**.md"]}}, jobs=verify,integration
+fuzz.yml: ok, on={"schedule"=>[{"cron"=>"0 4 * * 1"}], "workflow_dispatch"=>nil}, jobs=fuzz
+release.yml: ok, on={"push"=>{"tags"=>["v*"]}, "workflow_dispatch"=>nil}, jobs=version,ui,build,musl,macos,sbom-and-sums,publish
+```
+
+All three parse. This is the YAML parse of Definition of Done item 5;
+`actionlint` was not run. The coder's careful read stands beside it.
