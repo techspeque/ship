@@ -839,6 +839,9 @@ findings:
       severity: P2
       category: testing
       finding: '.metis/briefs/chore-0001.md:139 — Required workflow validation was not performed: the report records neither actionlint nor a YAML parse, contrary to Definition of Done item 5 (lines 79–81). — Run actionlint if installed, otherwise parse all three changed workflow YAML files and carefully review them; record the command and successful result in the Report.'
-      status: open
+      status: resolved
+      resolved_by: commit a808d222928c; .metis/briefs/chore-0001.md:139
       cycle: 1
       file: metis/briefs/chore-0001.md
+      commit: a808d222928c1ce35408a615b673fe37a07615ae
+      evidence: .metis/briefs/chore-0001.md:139
