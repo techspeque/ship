@@ -807,3 +807,22 @@ Left on the hosts: on A, `tradeoff-studio` running (`0.0.0.0:7450`,
 removed (records, release files and image `gate-keep:dev` kept). On B,
 `ollama` running, not redeployed. Daemons (`NRestarts=0`, PIDs
 unchanged), units and Docker untouched.
+
+### Verdict (the Human, 2026-11-30)
+
+**PASS.** Decided by the Human on 2026-11-30, after run 2 and with
+v0.0.5-rc.2 installed on both gate hosts and the laptop.
+
+- Run 2 passed R1 to R9 on v0.0.5-rc.1. Its finding G-4, and the undo
+  defect found behind it, were fixed by `fix-0016`, which also added the
+  `--to` tests for the write commands run 2 had not exercised.
+- v0.0.5-rc.2 is rc.1 plus `fix-0016`. The Human decided there is no gate
+  rerun on rc.2; its evidence is the slice's tests and the release
+  workflow.
+- Not observed on a gate host, on the Human's decisions: recovery after a
+  reboot with v0.0.5 (no reboot in run 2), the two-day soak, a P3 memory
+  bound. A-5 stays an advisory.
+- The Human marked this slice coded and reviewed by hand; there was no
+  separate reviewer session.
+
+Release: v0.0.5, on the commit of v0.0.5-rc.2.
