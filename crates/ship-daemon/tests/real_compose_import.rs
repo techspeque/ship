@@ -288,6 +288,113 @@ volumes:
     down(&d).await;
 }
 
+/// The messages of operation `op`.
+async fn messages(d: &Daemon, op: OperationId) -> Vec<String> {
+    d.store()
+        .events_after(op, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.message)
+        .collect()
+}
+
+/// The release recorded by deployment operation `op`.
+async fn release_of(d: &Daemon, op: OperationId) -> String {
+    let env = environment(d).await;
+    d.store()
+        .list_deployments(env)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|x| x.operation_id == op)
+        .and_then(|x| x.release_id)
+        .expect("the operation recorded a release")
+        .to_string()
+}
+
+/// G-4 (fix-0016): a service with both `build:` and its own `image:`, the
+/// decided workload's shape. Unchanged source keeps its container; changed
+/// source recreates it under the new release; a failed health check brings
+/// back the image the previous release ran, although every build moves the
+/// tag the file names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a real Docker Engine; run by the CI docker job"]
+async fn a_built_service_that_names_its_image_is_kept_only_when_unchanged() {
+    let d = daemon().await;
+    let named = format!("ship-fix0016-{}:dev", std::process::id());
+    let compose_file = format!(
+        "services:
+  web:
+    build: .
+    image: {named}
+    healthcheck:
+      test: [\"CMD\", \"grep\", \"-q\", \"good\", \"/marker.txt\"]
+      interval: 1s
+      timeout: 2s
+      retries: 2
+"
+    );
+    let dockerfile = "FROM busybox:1.36\nCOPY marker.txt /marker.txt\nCMD [\"sleep\", \"3600\"]\n";
+    let push = |key: &'static str, marker: &'static str, notes: &'static str| {
+        let (d, compose_file) = (&d, compose_file.as_str());
+        async move {
+            let files = [
+                ("compose.yaml", compose_file),
+                ("Dockerfile", dockerfile),
+                ("marker.txt", marker),
+                ("notes.txt", notes),
+            ];
+            deploy(d, key, upload(d, &files).await, false).await
+        }
+    };
+    let release_label = |name: &str| {
+        docker(&[
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"dev.ship.release\"}}",
+            name,
+        ])
+    };
+
+    let first = push("b1", "good one", "1").await;
+    assert_eq!(first.phase, OperationPhase::Succeeded, "{first:?}");
+    let env = environment(&d).await;
+    let web = format!("{}-web-1", ComposeProject::new(env).name());
+    let before = identity(&web);
+    assert!(!before.is_empty());
+
+    // No change: kept, the same container.
+    let same = push("b2", "good one", "2").await;
+    assert_eq!(same.phase, OperationPhase::Succeeded, "{same:?}");
+    assert_eq!(identity(&web), before);
+    let r1 = release_of(&d, first.id).await;
+    let kept = format!("web is unchanged; its containers, from release {r1}, are kept");
+    assert!(messages(&d, same.id).await.contains(&kept));
+
+    // Changed source: recreated, labelled and recorded under the new release.
+    let changed = push("b3", "good two", "3").await;
+    assert_eq!(changed.phase, OperationPhase::Succeeded, "{changed:?}");
+    let r3 = release_of(&d, changed.id).await;
+    assert_ne!(identity(&web), before);
+    assert_eq!(docker(&["exec", &web, "cat", "/marker.txt"]), "good two");
+    assert_eq!(release_label(&web), r3);
+    let said = messages(&d, changed.id).await;
+    assert!(
+        !said.iter().any(|m| m.starts_with("web is unchanged")),
+        "{said:?}"
+    );
+
+    // A build that fails its health check: the previous image serves again.
+    let bad = push("b4", "bad three", "4").await;
+    assert_eq!(bad.phase, OperationPhase::Failed, "{bad:?}");
+    assert_eq!(bad.failure_code.as_deref(), Some("health_check_failed"));
+    assert_eq!(docker(&["exec", &web, "cat", "/marker.txt"]), "good two");
+    assert_eq!(release_label(&web), r3);
+    down(&d).await;
+    let _ = docker(&["image", "rm", "--force", &named]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a real Docker Engine; run by the CI docker job"]
 async fn a_multi_service_file_with_a_volume_and_a_health_check_deploys() {

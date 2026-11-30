@@ -248,6 +248,42 @@ impl Daemon {
     }
 }
 
+impl Daemon {
+    fn store(&self) -> &ship_store::Store {
+        self.running.as_ref().unwrap().store()
+    }
+
+    /// The kinds of the operations on project `app`'s environment, oldest
+    /// first; none when the project does not exist.
+    fn operation_kinds(&self) -> Vec<String> {
+        self.rt.block_on(async {
+            let projects = self.store().list_projects().await.unwrap();
+            if !projects.iter().any(|p| p.slug.as_str() == "app") {
+                return Vec::new();
+            }
+            let slug = ship_core::Slug::parse("app").unwrap();
+            let env = self.store().get_or_create_project(&slug).await.unwrap();
+            let mut kinds: Vec<String> = self
+                .store()
+                .list_operations(env.environment.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|o| o.kind)
+                .collect();
+            kinds.reverse();
+            kinds
+        })
+    }
+
+    fn project_count(&self) -> usize {
+        self.rt
+            .block_on(self.store().list_projects())
+            .unwrap()
+            .len()
+    }
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         if let Some(running) = self.running.take() {
@@ -297,4 +333,117 @@ fn a_daemon_reached_only_through_to_answers() {
         }
         assert_eq!(fs::read(env.config()).unwrap(), before);
     }
+}
+
+/// fix-0016 (gate run 2, R7): each write command the gate did not run with
+/// `--to` acts on the named target's daemon, and the current target's
+/// daemon and the client config stay as they were.
+#[test]
+fn the_write_commands_act_on_the_named_target_only() {
+    let env = Env::new();
+    let (home_dir, lab_dir) = (env.path().join("home"), env.path().join("lab"));
+    fs::create_dir(&home_dir).unwrap();
+    fs::create_dir(&lab_dir).unwrap();
+    let home = Daemon::start(&home_dir);
+    let lab = Daemon::start(&lab_dir);
+    // A project exists once pushed; lab's is recorded directly.
+    let slug = ship_core::Slug::parse("app").unwrap();
+    lab.rt
+        .block_on(lab.store().get_or_create_project(&slug))
+        .unwrap();
+    env.write_config(&serde_json::json!({
+        "current": "home",
+        "targets": {
+            "home": { "url": "local", "socket": home.socket },
+            "lab": { "url": "local", "socket": lab.socket },
+        },
+    }));
+    let before = fs::read(env.config()).unwrap();
+    // `ship args`, on the current target unless `to` names one.
+    let run = |args: &[&str], to: Option<&str>| -> Output {
+        match to {
+            Some(to) => env.run_to(args, to),
+            None => Command::new(SHIP)
+                .args(args)
+                .args(["--timeout", "10"])
+                .env("SHIP_CONFIG", env.config())
+                .output()
+                .unwrap(),
+        }
+    };
+    let ok = |args: &[&str], to: Option<&str>| -> String {
+        let out = run(args, to);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?} {to:?}\n{}",
+            show(&out)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let vars = |to: Option<&str>| ok(&["vars", "list", "--project", "app"], to);
+    let secrets = |to: Option<&str>| ok(&["secrets", "list", "--project", "app"], to);
+    let address = |to: Option<&str>| ok(&["settings", "get", "publish.address"], to);
+    let home_address = address(None);
+
+    // vars set, then unset.
+    ok(
+        &["vars", "set", "FIX16_VAR=v", "--project", "app"],
+        Some("lab"),
+    );
+    assert!(vars(Some("lab")).contains("FIX16_VAR"));
+    ok(
+        &["vars", "unset", "FIX16_VAR", "--project", "app"],
+        Some("lab"),
+    );
+    assert!(!vars(Some("lab")).contains("FIX16_VAR"));
+
+    // secrets unset (set first, with `--to` as the gate ran it).
+    ok(
+        &[
+            "secrets",
+            "set",
+            "FIX16_SECRET",
+            "--stdin",
+            "--project",
+            "app",
+        ],
+        Some("lab"),
+    );
+    assert!(secrets(Some("lab")).contains("FIX16_SECRET"));
+    ok(
+        &["secrets", "unset", "FIX16_SECRET", "--project", "app"],
+        Some("lab"),
+    );
+    assert!(!secrets(Some("lab")).contains("FIX16_SECRET"));
+
+    // settings set.
+    ok(
+        &["settings", "set", "publish.address", "127.0.0.1"],
+        Some("lab"),
+    );
+    assert!(address(Some("lab")).contains("127.0.0.1"));
+    assert_eq!(address(None), home_address);
+
+    // start and redeploy: nothing is deployed, so each fails, as an
+    // operation recorded on lab.
+    let ops_before = lab.operation_kinds();
+    for action in ["start", "redeploy"] {
+        let out = run(&[action, "app"], Some("lab"));
+        assert_ne!(out.status.code(), Some(0), "{action}\n{}", show(&out));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("nothing is deployed"),
+            "{action}\n{}",
+            show(&out)
+        );
+    }
+    let ops = lab.operation_kinds();
+    assert_eq!(ops[..ops_before.len()], ops_before[..]);
+    assert_eq!(ops[ops_before.len()..], ["start", "redeploy"], "{ops:?}");
+
+    // The current target's daemon saw none of it; the config is as it was.
+    assert_eq!(home.project_count(), 0);
+    assert!(home.operation_kinds().is_empty());
+    assert_eq!(fs::read(env.config()).unwrap(), before);
 }
