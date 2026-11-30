@@ -136,10 +136,14 @@ Mondays 04:00 UTC, `workflow_dispatch`); removed from `release.yml` and
 from `publish.needs`. `musl` and `macos` jobs and the four-target build
 matrix (both macOS targets) in `release.yml` are unchanged.
 
-**Validation:** `actionlint` is not installed; running a YAML parser
-(python/ruby) needed approval not available in this session, so the files
-were checked by a careful read of the diff (indentation, keys, the
-`needs` list, no dangling `fuzz` reference).
+**Validation:** `actionlint` is not installed, so Definition of Done item 5
+was met by a YAML parse plus a careful read. The parse was run by the
+operating session at `9bf3dd6` (command and output in the section below):
+`ruby -ryaml` `YAML.load_file` on all three workflows, all `ok`. The
+workflow files have not changed since then (`git diff --stat 9bf3dd6 HEAD
+-- .github/workflows` is empty). The coder's careful read of the diff
+covered indentation, keys, the `needs` list and that no `fuzz` reference
+is left dangling.
 
 **Note for the Human:** if `ci` jobs are required status checks on
 `main`, a documents-only pull request will show them as pending, since
