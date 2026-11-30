@@ -7,11 +7,21 @@ workflow's GitHub OIDC identity at that tag.
 
 ## Cutting a release
 
+A release is cut in two steps, a candidate and then the release, from the
+same commit:
+
 1. Set `version` in `[workspace.package]` of `Cargo.toml` (and
-   `web/package.json`), commit, and merge to `main` through the usual
-   review.
-2. Tag that commit `v<version>` and push the tag. A tag that differs from
-   the workspace version fails the first job.
+   `web/package.json`) to the version being released, `X.Y.Z` with no
+   suffix, commit, and merge to `main` through the usual review.
+2. Tag that commit `vX.Y.Z-rc.1` and push the tag. The workflow publishes
+   a GitHub pre-release, and its binaries report `X.Y.Z-rc.1`. The phase
+   gate runs on that candidate. A fix means a new commit and `-rc.2`.
+   When the gate passes, tag the same commit `vX.Y.Z` and push the tag:
+   that is the release, and it becomes the latest. The first job
+   (`scripts/release-guard.sh`) refuses a tag whose version differs from
+   the workspace version, and a release tag on a commit no candidate of
+   that version was cut from. The release is a rebuild of the candidate's
+   commit, not the same files: the binary carries its version.
 3. The workflow:
    - builds `web/dist` once and embeds it in every binary
      (`SHIP_REQUIRE_UI=1`);
@@ -27,7 +37,13 @@ workflow's GitHub OIDC identity at that tag.
    - signs each archive, the SBOM and `SHA256SUMS` with cosign;
    - runs `scripts/install.sh` against the signed files with real cosign
      (must install) and against two tampered copies (must refuse);
-   - publishes a GitHub pre-release with all of it and `install.sh`.
+   - publishes it all with `install.sh`: a candidate as a GitHub
+     pre-release, a release as the latest release;
+   - installs what it published with the documented command.
+
+The same workflow runs what CI leaves to the release, and publishes
+nothing if one fails: the workspace tests on the musl target, the unpacker
+fuzz run (five minutes), and the installer's self-test on macOS.
 
 `workflow_dispatch` (Actions → release → Run workflow) is a dry run: it
 builds, checks and writes the SBOM and checksums, and stops before signing
@@ -68,21 +84,27 @@ any other workflow, branch or repository does not verify.
 
 `sh install.sh [--version vX.Y.Z] [--prefix DIR] [--from DIR]`
 
+The script is the one Gaia uses: the two copies differ in their `APP` line
+only, as do the release file names (`<app>-<tag>-<os>-<arch>.tar.gz`,
+`SHA256SUMS`).
+
 - Refuses (exit 1, nothing installed) when cosign is missing, when a
   signature does not verify, when the archive is not listed exactly once in
   `SHA256SUMS`, or when its SHA-256 differs.
 - Works on copies in a fresh temporary directory, so what it verifies is
   what it installs.
-- Runs as the invoking user; `sudo` is used for the final copy only, and
-  only when the prefix is not writable.
+- Installs to `~/.local/bin`, or `/usr/local/bin` when run as root, unless
+  `--prefix` says otherwise. Runs as the invoking user; `sudo` is used for
+  the final copy only, and only when the prefix is not writable.
+- Without `--version` it installs the latest release, never a candidate.
 - `--from DIR` installs from release files already on disk (for hosts that
   cannot reach GitHub); it needs `--version`.
 
-`scripts/install-selftest.sh` checks these refusals in CI against a fake
-release and a stub cosign.
+`scripts/install-selftest.sh` checks these refusals against a fake release
+and a stub cosign: in CI on Linux, in the release workflow on macOS.
 
 ## Dependency audit
 
-The CI job `audit` (see `CONTRIBUTING.md`) runs on every push and pull
-request, not only at release time. A release tag is cut from a commit whose
-CI, including `audit`, is green.
+The CI job `verify` (see `CONTRIBUTING.md`) runs the audit on every push,
+not only at release time. A release tag is cut from a commit whose CI is
+green.

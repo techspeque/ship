@@ -30,7 +30,7 @@ use.
 ### Rules this decision implies:
 
 1. Phase 0: LICENSE (MIT), README with honest status, SECURITY.md with a private reporting route, CONTRIBUTING.md with build and test commands, CI.
-2. Releases from the first tag: checksums, signatures, an SBOM, and an `install.sh` that verifies them. No `curl | sudo sh` without verification.
+2. Releases from the first tag: checksums, signatures, an SBOM, and an `install.sh` that verifies them. No `curl | sudo sh` without verification. A release (`vX.Y.Z`) is cut only from a commit that was first a release candidate (`vX.Y.Z-rc.N`, a pre-release) of the same version; the phase gate runs on the candidate. (Amended by the Human on 2026-11-30: there were no candidates. The installer and its file names are the ones Gaia uses.)
 3. No phone-home, update check, activation or account. Any future opt-in integration documents exactly what it sends.
 4. The repository contains no real hostnames, addresses, names, credentials or screenshots with secrets. Examples use documentation domains.
 5. Supported platforms are those built and tested in CI, listed in the README. Nothing else is claimed.

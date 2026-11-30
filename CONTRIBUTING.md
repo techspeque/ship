@@ -54,7 +54,7 @@ cd web && npm test   # then update api.ts until this passes
 
 ## Dependency audit
 
-CI job `audit` runs `cargo deny check` against [deny.toml](deny.toml)
+CI job `verify` runs `cargo deny check` against [deny.toml](deny.toml)
 (RustSec advisories, licences, sources, bans), `npm audit` in `web/` and
 `node scripts/web-licenses.mjs` (the web licence allowlist). Any known
 vulnerability or unlisted licence fails the job. A new dependency with a

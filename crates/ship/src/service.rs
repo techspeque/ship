@@ -121,7 +121,7 @@ pub trait Host {
 const DAEMON_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// This binary's Ship version: the one a restarted daemon runs.
-pub const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const THIS_VERSION: &str = ship_daemon::host::VERSION;
 
 /// The real host: `std::process::Command`, stdin closed.
 pub struct SystemHost;

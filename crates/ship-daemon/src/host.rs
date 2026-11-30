@@ -8,13 +8,23 @@ use std::path::Path;
 use ship_core::{API_VERSION, HostCapacity, HostInfo};
 use ship_docker::Runner;
 
+/// This build's Ship version. The workspace version, unless the release
+/// workflow built it for a tag that says more: a release candidate
+/// `v0.1.0-rc.1` is built from workspace version `0.1.0` with
+/// `SHIP_RELEASE_VERSION=0.1.0-rc.1`, so a candidate and the release cut
+/// from the same commit tell themselves apart.
+pub const VERSION: &str = match option_env!("SHIP_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Builds [`HostInfo`] now: runs the preflight through `docker` and reads
 /// capacity, with free disk measured on `state_dir`'s filesystem.
 pub async fn host_info(docker: &Runner, state_dir: &Path) -> HostInfo {
     let docker = ship_docker::preflight(docker).await;
     HostInfo {
         api_version: API_VERSION.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: VERSION.to_owned(),
         os: std::env::consts::OS.to_owned(),
         arch: std::env::consts::ARCH.to_owned(),
         docker,

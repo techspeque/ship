@@ -9,7 +9,7 @@ use ship_net::client::{self, Response, TransportError};
 use ship_net::{ConnectError, Target};
 
 /// This client's Ship version.
-const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const CLIENT_VERSION: &str = ship_daemon::host::VERSION;
 
 /// The daemon a command talks to.
 #[derive(Debug, Clone)]

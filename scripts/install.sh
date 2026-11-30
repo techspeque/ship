@@ -1,5 +1,7 @@
 #!/bin/sh
-# Install the ship binary from a GitHub release, verified before it is used.
+# Install a release binary from GitHub, verified before it is used.
+#
+# Ship and Gaia carry this same script; only the APP line below differs.
 #
 # Order: download into a fresh temporary directory, verify the Sigstore
 # signature of SHA256SUMS and of the archive (cosign, keyless, pinned to this
@@ -10,20 +12,24 @@
 # writable.
 #
 # Usage: sh install.sh [--version vX.Y.Z] [--prefix DIR] [--from DIR]
+# A release candidate is installed by naming it: --version vX.Y.Z-rc.N.
+# Without --version the latest release is installed, never a candidate.
 # Exit codes: 0 installed, 1 refused or failed, 2 usage error.
 
 set -eu
 
-REPO="techspeque/ship"
+APP="ship"
+REPO="techspeque/$APP"
 ISSUER="https://token.actions.githubusercontent.com"
 
 usage() {
-	cat <<'EOF'
+	cat <<EOF
 Usage: sh install.sh [--version vX.Y.Z] [--prefix DIR] [--from DIR]
 
-  --version vX.Y.Z  release to install (default: the latest release)
-  --prefix DIR      directory for the ship binary (default: /usr/local/bin
-                    when writable or running as root, else ~/.local/bin)
+  --version vX.Y.Z  release to install (default: the latest release; a
+                    release candidate only when named, as vX.Y.Z-rc.N)
+  --prefix DIR      directory for the $APP binary (default: ~/.local/bin,
+                    or /usr/local/bin when running as root)
   --from DIR        use release files already in DIR instead of downloading
                     them; needs --version
   -h, --help        show this help
@@ -147,10 +153,10 @@ if [ -z "$version" ]; then
 	valid_version "$version" || die "could not determine the latest release (got: $version)"
 fi
 
-archive="ship-$version-$os-$arch.tar.gz"
+archive="$APP-$version-$os-$arch.tar.gz"
 identity="https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$version"
 
-tmp=$(mktemp -d 2>/dev/null || mktemp -d -t ship-install)
+tmp=$(mktemp -d 2>/dev/null || mktemp -d -t "$APP-install")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM
 mkdir "$tmp/release" "$tmp/extract"
@@ -194,13 +200,13 @@ actual=$(sha256 "$tmp/release/$archive")
 say "checksum verified ($actual)"
 
 tar -xzf "$tmp/release/$archive" -C "$tmp/extract" || die "could not extract $archive"
-bin="$tmp/extract/ship-$version-$os-$arch/ship"
+bin="$tmp/extract/$APP-$version-$os-$arch/$APP"
 if [ ! -f "$bin" ] || [ -L "$bin" ]; then
-	die "$archive does not contain ship-$version-$os-$arch/ship as a regular file"
+	die "$archive does not contain $APP-$version-$os-$arch/$APP as a regular file"
 fi
 
 if [ -z "$prefix" ]; then
-	if [ "$(id -u)" -eq 0 ] || [ -w /usr/local/bin ]; then
+	if [ "$(id -u)" -eq 0 ]; then
 		prefix=/usr/local/bin
 	else
 		prefix="$HOME/.local/bin"
@@ -209,21 +215,25 @@ fi
 
 [ -d "$prefix" ] || mkdir -p "$prefix" 2>/dev/null || true
 if [ -d "$prefix" ] && [ -w "$prefix" ]; then
-	install -m 0755 "$bin" "$prefix/ship"
+	install -m 0755 "$bin" "$prefix/$APP"
 else
 	command -v sudo >/dev/null 2>&1 || die "$prefix is not writable and sudo is not available; pass --prefix"
 	say "$prefix is not writable; using sudo for the final copy only"
 	sudo mkdir -p "$prefix"
-	sudo install -m 0755 "$bin" "$prefix/ship"
+	sudo install -m 0755 "$bin" "$prefix/$APP"
 fi
 
-say "installed $prefix/ship"
-"$prefix/ship" --version || true
+say "installed $prefix/$APP"
+"$prefix/$APP" --version || true
 case ":$PATH:" in
 *":$prefix:"*) ;;
 *) say "note: $prefix is not on PATH" ;;
 esac
 
+# After the copy, each application says what its service needs.
+
+# Ship's daemon is a system service: it needs the binary on a system path
+# and a restart to pick it up.
 # True when every directory from $1 up to / is executable by other users and
 # $1 is not under a home directory: only then can the ship system user run
 # a binary there under systemd.
@@ -258,7 +268,8 @@ restart_hint() {
 	fi
 }
 
-if [ "$os" = linux ]; then
+post_install_ship() {
+	[ "$os" = linux ] || return 0
 	dir=$(cd "$prefix" && pwd -P)
 	if system_path "$dir"; then
 		say "to run the daemon under systemd: sudo $dir/ship service install"
@@ -271,4 +282,16 @@ if [ "$os" = linux ]; then
 		say "  sudo install -m 0755 $dir/ship /usr/local/bin/ship"
 		say "  sudo /usr/local/bin/ship service install"
 	fi
-fi
+}
+
+# Gaia's daemon is a service of the current user, run from this binary.
+post_install_gaia() {
+	say "a gaia service that is already running keeps the binary it started with;"
+	if [ "$os" = linux ]; then
+		say "to run this one: systemctl --user restart gaia"
+	else
+		say "to run this one: launchctl kickstart -k gui/$(id -u)/io.github.techspeque.gaia"
+	fi
+}
+
+"post_install_$APP"
