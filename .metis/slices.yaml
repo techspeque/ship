@@ -7,6 +7,8 @@ slices:
       risk: low
       coder: claude-code/opus-5-5
       reviewer: codex/gpt-6-astra
+      plan: .metis/plans/phase-0-plan.md
+      plan_section: 'Workstream 0.9: Release pipeline and install script'
       coded: false
       reviewed: false
       review_cycles: 0
