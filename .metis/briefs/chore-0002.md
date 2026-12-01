@@ -83,7 +83,34 @@ the checks; paste both results in the Report.
 
 ## Out-of-scope touches
 
-None yet.
+- `.metis/surface.hash`: rewritten by `metis surface generate` when
+  `AGENTS.md` was regenerated (DoD item 3). Generated, not hand-edited.
 
 ## Report
+
+Files changed: `OVERVIEW.md`, `AGENTS.md` (regenerated), `README.md`,
+`docs/release.md`, `docs/contracts/cli-json.md`, and `.metis/surface.hash`
+(see Out-of-scope touches). No other current document mentioned Gaia, so
+`owned_paths` is unchanged. No ADR, script or code changed.
+
+`grep -rIil gaia . --exclude-dir=.git --exclude-dir=target --exclude-dir=node_modules`:
+
+```
+.metis/slices.yaml
+.metis/adr/0012-open-source-distribution.md
+.metis/adr/0003-network-model.md
+.metis/adr/0004-independent-of-gaia-and-metis.md
+.metis/adr/0002-rust-single-binary-sqlite.md
+.metis/adr/0009-config-and-secrets.md
+.metis/briefs/chore-0001.md
+.metis/briefs/chore-0002.md
+scripts/release-guard.sh
+scripts/install-selftest.sh
+scripts/install.sh
+```
+
+`.metis/slices.yaml` is the ledger: its only hit is this slice's own
+title ("Docs: Ship without Gaia; …"), left as is.
+
+`metis verify --post`: see the run log `.metis/runs/chore-0002/`.
 

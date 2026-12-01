@@ -1,8 +1,8 @@
 # CLI JSON contract
 
-What scripts and Gaia may depend on (ADR-0004 rule 2). Status: **provisional
-until Phase 5**; every change before then is a deliberate edit to a fixture
-in `crates/ship/tests/fixtures/`. After v1.0 a shape changes only with a
+What scripts and agent sessions may depend on (ADR-0004 rule 2). Status:
+**provisional until Phase 5**; every change before then is a deliberate edit
+to a fixture in `crates/ship/tests/fixtures/`. After v1.0 a shape changes only with a
 major version.
 
 Nothing outside this list is for machines: text output, the UI and the HTTP
@@ -21,7 +21,7 @@ API may change at any time.
 | `ship exec PROJECT[/SERVICE] -o json -- COMMAND…` | one object per line, the last with `"type": "result"` | `exec-succeeded.jsonl`, `exec-failed.jsonl` | Phase 1 (feat-0002) |
 
 The four Phase 1 fixtures were written before the code, on 2026-11-27, to
-fix the shapes Gaia's adapter is planned against. The Phase 1 slices make
+fix the shapes first. The Phase 1 slices make
 the output match them or change them on purpose.
 
 `projects.json` was added on 2026-11-28 (phase-1-ws-1.11): each project

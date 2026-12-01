@@ -90,7 +90,7 @@ less install.sh
 sh install.sh                       # or: sh install.sh --version v0.0.1 --prefix ~/bin
 ```
 
-It is the installer Gaia uses too. It installs to `~/.local/bin`
+It installs to `~/.local/bin`
 (`/usr/local/bin` when run as root). With an explicit `--prefix` that is
 not writable, only the final copy uses `sudo`. Without `--version` it
 installs the latest release; a release candidate (`v0.1.0-rc.1`, a GitHub

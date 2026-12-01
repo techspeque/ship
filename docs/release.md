@@ -85,9 +85,8 @@ any other workflow, branch or repository does not verify.
 
 `sh install.sh [--version vX.Y.Z] [--prefix DIR] [--from DIR]`
 
-The script is the one Gaia uses: the two copies differ in their `APP` line
-only, as do the release file names (`<app>-<tag>-<os>-<arch>.tar.gz`,
-`SHA256SUMS`).
+The release files it fetches are `ship-<tag>-<os>-<arch>.tar.gz` and
+`SHA256SUMS`.
 
 - Refuses (exit 1, nothing installed) when cosign is missing, when a
   signature does not verify, when the archive is not listed exactly once in
