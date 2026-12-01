@@ -10,6 +10,6 @@ slices:
       plan: .metis/plans/phase-0-plan.md
       plan_section: 'Workstream 0.9: Release pipeline and install script'
       coded: true
-      reviewed: false
+      reviewed: true
       review_cycles: 0
       created: "2026-12-01"
