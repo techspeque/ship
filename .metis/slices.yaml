@@ -9,7 +9,7 @@ slices:
       reviewer: codex/gpt-6-astra
       plan: .metis/plans/phase-0-plan.md
       plan_section: 'Workstream 0.9: Release pipeline and install script'
-      coded: false
+      coded: true
       reviewed: false
       review_cycles: 0
       created: "2026-12-01"
