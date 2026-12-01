@@ -2,6 +2,7 @@
 
 - **Type:** chore | **Risk:** low | **Priority:** p2
 - **Coder:** claude-code/opus-5-5 | **Date:** 2026-12-01
+- **Plan:** .metis/plans/phase-0-plan.md Workstream 0.9: Release pipeline and install script (the nearest section, as for chore-0001; this slice changes documents only)
 
 This brief was written for the coder by the operating session on the
 Human's instruction (2026-12-01). Follow it. The coder may amend
