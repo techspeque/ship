@@ -67,18 +67,16 @@ Ship has two goals:
    for, what the last deployment did and what Docker reports now, as three
    separate things, and never shows one as another (ADR-0006).
 
-Ship is the third tool in a family: Metis plans and reviews work, Gaia runs
-coding-agent sessions on your machines, Ship runs what gets built. Ship is
-built **first**, because it is needed now to host personal projects. So it
-must stand alone completely, and it carries the seams the other two will use
-later: the same network model as Gaia (ADR-0003) and a versioned JSON CLI
-contract (ADR-0004). Ship never needs Gaia or Metis; neither needs Ship.
+Ship stands alone. Metis plans and reviews the work that Ship runs; an
+agent session or a script drives Ship through a versioned JSON CLI contract
+(ADR-0004), and reaches it over SSH or the tailnet (ADR-0003). Ship never
+needs Metis.
 
 Ship is MIT licensed, self-hosted, with no hosted service and no telemetry
 (ADR-0012). Each installation belongs to one trusted operator.
 
 Users: one developer hosting their own projects on one machine, first.
-Several machines (independent Ship hosts) and deployments shown in Gaia, second;
+Several machines (independent Ship hosts), second;
 they shape the seams but not Phase 0–1 scope.
 
 ---
@@ -128,7 +126,6 @@ Outside, consumed as-is:
 | Tailscale / Headscale (system `tailscaled`) | Optional. Tailnet listener, peer identity through the local API, and tailnet routes for apps (ADR-0003, ADR-0010). |
 | Caddy | Optional HTTP ingress for hostname routes (ADR-0010). |
 | Git remotes, OCI registries | Later sources. Fetched, never trusted because of where they came from. |
-| Gaia | Absent by default. A Gaia node reads `ship … -o json` to show deployments beside sessions (ADR-0004, Gaia ADR-0013). |
 | Metis | Drives development of this repository. No runtime relationship. |
 
 ### 2.2 Data Model
@@ -195,7 +192,7 @@ only on `ship-core` and never on each other. All Docker access lives in
 - Any listener on 0.0.0.0, or any public exposure Ship turns on by itself.
 - Embedding a tailnet client. Ship uses the host's `tailscaled` or nothing.
 - A secrets vault, APM product, firewall or backup system.
-- Importing Gaia or Metis code, or requiring either to be installed.
+- Importing Metis code, or requiring Metis to be installed.
 - Podman, Swarm, Nomad, Kubernetes or Windows hosts.
 - Zero-downtime deploys, database rollback, or automatic backups.
 
@@ -215,7 +212,7 @@ only on `ship-core` and never on each other. All Docker access lives in
 - Every mutation is a persisted operation before any side effect, and mutations on one environment never run concurrently.
 - Docker and Compose are invoked with structured argv. Never through a shell, never with user-supplied flags.
 - The CLI never prints an address that does not exist. With no route it prints `Endpoint: not configured`.
-- Ship works with no tailnet, no Gaia and no Metis present.
+- Ship works with no tailnet and no Metis present.
 
 ---
 
@@ -260,10 +257,9 @@ Public Git import with resolved commit, prebuilt image deploys by digest,
 private repositories and registries through scoped credentials, opt-in
 webhooks that never deploy without approval.
 
-### Phase 5 — Gaia and Release
-`ship … -o json` contract frozen at v1 and consumed by Gaia's adapter
-(Gaia ADR-0013), installers, operator docs, threat model document,
-upgrade path, v1.0.
+### Phase 5 — Release
+`ship … -o json` contract frozen at v1, installers, operator docs, threat
+model document, upgrade path, v1.0.
 
 ---
 
@@ -284,7 +280,7 @@ Consequences stated plainly:
 - A running service can read every secret injected into it.
 - The UI on the tailnet has no login page; identity is the tailnet's. Mutating requests still require a same-origin check, because a web page open in a tailnet device's browser can otherwise reach the daemon.
 - Sensitive data: secrets (high), snapshots and build logs (medium: source and whatever the build printed), state and history (low).
-- A Gaia session can call `ship push` exactly when the OS user running that Gaia node is in the `ship` group. Gaia does not sandbox sessions, so group membership is the only gate, and granting it lets agents run containers on that machine (ADR-0004).
+- A coding-agent session can call `ship push` exactly when its OS user is in the `ship` group. Nothing sandboxes such a session, so group membership is the only gate, and granting it lets agents run containers on that machine (ADR-0004).
 - Vulnerabilities are reported privately under SECURITY.md; releases carry checksums, signatures and an SBOM (ADR-0012).
 
 ---
@@ -297,17 +293,19 @@ Consequences stated plainly:
 ship daemon [--state DIR] [--tailnet]
 ship target add NAME (ssh://USER@HOST | tailnet://HOST | local)
 ship target use NAME
-ship push [PATH] [--project P] [--env E] [--file F] [--port N]
-          (--wait | --detach) [--dry-run] [--confirm] [--to TARGET]
+ship push [PATH] [--project P] [--env E] [--file F] [--port [HOST:]N]
+          (--wait | --detach) [--dry-run] [--confirm] [--recreate] [--to TARGET]
 ship host                             # host and Docker status, as /api/v1/host
 ship projects
 ship status PROJECT [--env E]
 ship deployments PROJECT [--env E]
 ship logs PROJECT[/SERVICE] [--env E] [--follow]
-ship start|stop|restart|redeploy|remove PROJECT[/SERVICE] [--env E]
+ship start|stop|restart PROJECT[/SERVICE] [--env E]
+ship redeploy|remove PROJECT [--env E]
 ship vars set|unset|list KEY[=VALUE] --project P [--env E]
 ship secrets set|unset|list NAME (--prompt | --stdin) --project P [--env E]
 ship settings get|set compose.confirm (ask | accept) [--project P]
+ship settings get|set publish.address (auto | ADDR)   # where --port binds; auto = tailnet address, else 127.0.0.1
 ship open PROJECT
 ship dial-stdio                       # internal: ssh transport endpoint
 ```
@@ -330,7 +328,7 @@ resume from a sequence number. Errors are
 `{ "code", "message", "details", "operation_id" }` with stable codes.
 `/healthz` reveals nothing about the host.
 
-### JSON contract (provided to Gaia and scripts, ADR-0004)
+### JSON contract (provided to scripts and agent sessions, ADR-0004)
 
 `ship push --wait`, `ship host`, `ship projects`, `ship status`,
 `ship deployments` and `ship logs`, all with `-o json`. `ship push --wait` behaves like a local
